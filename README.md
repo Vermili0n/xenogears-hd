@@ -28,23 +28,21 @@ Unpack the archive anywhere. A folder named `XenogearsHD` appears — that is th
 
 ### Step 2. Download the HD pack
 
-Download `XenogearsHD_pack.zip` (9.8 GB): [direct link](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/XenogearsHD_pack.zip), or the mirror on [Google Drive](https://drive.google.com/file/d/1YDdp8Z_BPnRCgyAuMYRyH30flTckT9Gc/view?usp=sharing) (Drive stops downloads for a day when a file is downloaded too often). It is not on GitHub: it is too big.
+Download `XenogearsHD_pack.zip` (18.5 GB): [direct link](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/XenogearsHD_pack.zip), or the mirror on [Google Drive](https://drive.google.com/file/d/1YDdp8Z_BPnRCgyAuMYRyH30flTckT9Gc/view?usp=sharing) (Drive stops downloads for a day when a file is downloaded too often). It is not on GitHub: it is too big.
 
-The archive holds one folder, `pack`. Put it inside the `XenogearsHD` folder from step 1. It should look like this:
+Since 1.9 the pack is one archive with everything in it: the HD pictures, the characters' and monsters' frames redrawn whole, and the ground of the field, the battles and the world map without seams. **Do not unpack it.** Put `XenogearsHD_pack.zip` as it is into the `XenogearsHD` folder from step 1, next to `Play.cmd` (or into its `pack` folder). The game reads it in place: no unpacking, no waiting on the first run.
 
 ```
 XenogearsHD\
-    Play.cmd      <- starts the game
-    Games\        <- your disc image goes here (step 3)
-    pack\         <- the HD pack
+    Play.cmd                <- starts the game
+    Games\                  <- your disc image goes here (step 3)
+    XenogearsHD_pack.zip    <- the HD pack, as downloaded
     ...
 ```
 
-If unpacking gave you `XenogearsHD_pack\pack\`, move the `pack` folder itself into `XenogearsHD`.
+**If you played 1.8 with the pack unpacked:** delete the old `pack` folder (or move it out of `XenogearsHD`). While `pack` holds unpacked pictures, the game takes that folder, and an unpacked folder has no whole frames and no ground: characters stay in pieces and the ground keeps its seams. Unpacking the new archive gives the same result, so leave it zipped.
 
-**Or don't unpack it at all** (since 1.8): put the downloaded `XenogearsHD_pack.zip` into the `XenogearsHD` folder, next to `Play.cmd`, as it is. The game reads the pictures straight from the archive, so there are no 385,000 files to unpack, copy or delete. If the `pack` folder has the pack unpacked in it, the folder is used.
-
-SHA-256 of the archive: `e488c54e3f712569989524a5b068532ff2952fe4e61e1bb0710fb30dd50fc0bf`
+SHA-256 of the archive: `29fbd7c5c5aa996c1c6deec0d0f036f707d1665c5afb05899ca69b17682fc87c`
 
 ### Step 3. Add your disc image
 
@@ -53,6 +51,14 @@ Put an image of your own disc 1 into the `Games` folder (BIN + CUE or CHD). Disc
 ### Step 4. Run `Play.cmd`
 
 You need Windows 10 or 11 and a video card with Vulkan or DirectX 12. Nothing has to be installed. The keys are below; the rest is in `README.txt` inside the build. Building from source: [docs/BUILD.md](docs/BUILD.md).
+
+## New in 1.9
+
+- **Whole frames.** The characters, crowds, monsters and gears are drawn from frames redrawn whole, instead of pieces cut along the game's grid: no seams inside a sprite. 45,176 of the 47,889 sprite frames the game has have such a picture.
+- **The ground without seams.** The floors and walls of the field maps and battle stages, and the land of the world map, are drawn from pictures sewn of the pack's tiles, so the borders between tiles are gone. Hand-made borders (a door, a well's lid) stay sharp.
+- **One archive.** The pack, the whole frames and the ground are one zip that the game reads in place (see step 2).
+- **Japanese or English voices with the Russian text.** `Play.cmd voices=ja` takes the movies' and battles' voices from the undub's discs (put them into `Games`), `voices=en` from the American discs. The undub's discs are recognised (a patch by thousandwheels-coder); we have not tested them on real undub discs.
+- **Movie subtitles as their own layer**, drawn over the HD video as well as over the game's own movie picture.
 
 ## Android
 
@@ -97,7 +103,7 @@ This mod is not an emulator. The game runs on top of the open-source core [Welta
 
 Thanks to the Godot team as well: the shell is built on it.
 
-Thanks to [thousandwheels-coder](https://github.com/thousandwheels-coder) for the sun shadow fixes (characters' shadows start at their feet, walls and roofs keep their shadows as the camera turns) and for the reader that plays the HD pack straight from its zip, both sent in [issue #6](https://github.com/Vermili0n/xenogears-hd/issues/6), and for the [Android port](https://github.com/thousandwheels-coder/xenogears-hd-android).
+Thanks to [thousandwheels-coder](https://github.com/thousandwheels-coder) for the sun shadow fixes (characters' shadows start at their feet, walls and roofs keep their shadows as the camera turns) and for the reader that plays the HD pack straight from its zip, both sent in [issue #6](https://github.com/Vermili0n/xenogears-hd/issues/6), for the patches that recognise the undub's discs and draw the movie subtitles over the HD video (issues [#6](https://github.com/Vermili0n/xenogears-hd/issues/6) and [#7](https://github.com/Vermili0n/xenogears-hd/issues/7)), and for the [Android port](https://github.com/thousandwheels-coder/xenogears-hd-android). Thanks to [Nicleox](https://github.com/Nicleox) for the undub's subtitles ([issue #8](https://github.com/Vermili0n/xenogears-hd/issues/8)) and to [SumikaKagami](https://github.com/SumikaKagami) for asking for the Japanese voices.
 
 ## What is here
 
@@ -122,6 +128,9 @@ Plainly:
 - Not everything was redrawn well. Bart, for one, turned out to be hard.
 - Some sprites may be off in colour: the same character can come out in slightly different shades from frame to frame.
 - Some characters and monsters stay in their original pixels in places: the pack has no pictures for them.
+- 2,163 of the 47,889 sprite frames cannot be built whole from the disc's data and stay in pieces: some crowd sets, a few sets that load their pictures from elsewhere, one variant of a robot, Ramsus's set.
+- The sea's surf on the world map stays soft: the pack has no full set of its animated tiles.
+- The sun's shadows keep hard edges.
 - Text that is part of pictures (menus, the battle ring, the title) is in English.
 - I played the game on the Russian translation's discs. The American discs were played far less, and the second American disc was not tried at all.
 - The "find by content" index is not published: it holds the game's own sprite data. In its place there is a table of names, `data/sprite_alias_table.csv` (210 lines of hashes and file names of the pack; the figures below are of its first 146). It was recorded from the index on my runs: every map from a new game and from one point of the story, about a hundred of my saves through the whole game, every frame of the party's sprites. There it gives the same picture as the index: on the maps from a new game, sprite pieces left in pixels go from 1653 to 507, in my saves from 6931 to 1980, and 2163 of 2170 hero frames are fully HD (2093 without it). In places the table was not made from it finds less: in a check on places left out of it, about two thirds of what the index finds. So small pilots in gears and some frames of Billy, Rico, Emeralda and Chuchu may stay in pixels where I did not pass. To add a line: start the game from a command prompt as `Play.cmd alias_record=record.csv` (the file appears in the build's folder), take a line with `?` from it, put the name of a pack file in place of `?` and add the line to the table. The table's header says what each column is.

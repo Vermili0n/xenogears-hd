@@ -149,6 +149,48 @@ BC7 blocks - or `.png`; PNG wins when both exist). The core already computes the
 
 What the pack does not have is drawn from the original VRAM texels (scaled), never left blank.
 
+## Whole frames (1.9)
+
+A sprite's frame is many small quads cut along the game's grid; the pack's pictures of them meet at seams. The bridge
+recognises a frame by its signature - its parts as they show, each part's rectangle in the sprite's own pixels and its
+texels as they face, transparent ones blank (`WholeFrameSignature`, FNV-64; `tools/whole_frames.py` computes the same) -
+and draws the frame as one picture where one is known for that signature; an unknown frame stays in pieces.
+`XENO_WHOLE_FRAMES` names folders (`<folder>/index.txt`: `<signature> <picture> <x0> <y0> <x1> <y1> <mirror>`) or an
+archive; earlier entries win. The pictures were drawn per sprite set (`tools/whole_compose.py` and the sprite campaign);
+a set shown under another palette is the same picture recoloured (`tools/whole_palettes.py`).
+
+The archive (`tools/pack_frames.py`, format 1): a stored zip; `p/<hash>.webp` lossless pictures, every transparent pixel
+(0, 0, 0, 0); `index.txt` a signature a line with one more field, the recolour table (0 none); `tables.txt` the tables
+(`<id> <n>` then n times `r g b dr dg db`). Recolour, integers only: each pixel with alpha over 0 takes the shift of its
+nearest table colour (squared RGB distance, the first on a tie), clamped to 0..255; alpha 0 stays (0, 0, 0, 0). The bridge
+reads the WebP and recolours it on a worker thread (`RecolourWholeFrame`); a picture is one texture per (picture, table).
+
+## The ground drawn whole (1.9)
+
+The pack upscaled each texture upload alone, so tiles show their borders on the floors. `XENO_GROUND_DUMP` writes a
+scene's opaque textured polygons and the pack's pictures of their pages; `tools/ground_whole.py` cuts each model part's
+polygons into charts (one facing, joined through shared edges), lays each tile on the chart's plane continued by mirroring
+inside its own texels, and blends the tiles with a Laplacian pyramid - within groups of polygons whose shared edges look
+alike on both sides, so a made border (a door, a well's lid) stays sharp. Polygons with transparent texels (leaves,
+grates) and polygons that overlap others in the chart's plane are left to their pages (`ground_unoverlap.py` for charts
+already sewn). Charts go on sheets of at most 2048 pixels, packed as XBC7 (`tools/to_xbc7.gd`); `index.txt` per stage or
+map: `<shape> <slot> <bone> <sheet> <axis u> <axis v> <u0> <v0> <pixels per unit> <width> <height> <numbers> [<pages>
+<which>]`. The bridge draws a polygon from its chart while its page is in the state the chart was sewn from
+(`XENO_GROUND`); corner normals are smoothed within 35 degrees so the light shows no steps between the chart's faces.
+
+The world map (`XENO_WORLD_GROUND`, `tools/world_ground.py`): charts per terrain block of 16 x 16 cells, named by the
+ground's hash; cells whose tiles animate (the sea) stay drawn from VRAM, bilinear within their tile; the fog is mixed by
+the triangle's level as the game's palettes do. Its charts carry mip levels and are sampled anisotropically.
+
+## The one pack zip (1.9)
+
+`tools/pack_all.py` writes the release's `XenogearsHD_pack.zip`: every entry stored, zip64. `pack/<upload>-<palette>.bc7`
+are the pack's pictures as before; `xhd_frames/` the whole frames' archive; `xhd_ground/battle/<stage>/`,
+`xhd_ground/field/<map>/` and `xhd_world/<ground>/` the ground (sheets and index.txt; the field sheets' BC7 blocks far
+from every polygon are zeroed, as nothing samples them). The bridge's zip reader keeps names under `xhd_` by their whole
+name; when the pack is such a zip and `XENO_WHOLE_FRAMES` / `XENO_GROUND` / `XENO_WORLD_GROUND` are not set, the frames
+and the ground are taken from it (`FImpl::TakePackParts`). An older build reads the same zip as a plain pack.
+
 ## F6: the frame report
 
 F6 (in any program, cutscenes included) pauses the game and writes a folder into `reports/` (mod) or

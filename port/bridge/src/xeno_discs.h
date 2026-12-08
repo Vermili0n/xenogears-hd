@@ -50,4 +50,21 @@ namespace Xeno
 
 	/** One image (a .cue, .chd, .bin, .iso or .img) by itself, as SurveyDiscs would take it. */
 	FFoundDisc ClassifyImage(const std::filesystem::path& File);
+
+	/** An original release's disc a voice disc must be (FindOriginalDisc): the USA's (English voices) or the undub's (Japanese). */
+	enum class EOriginalDisc
+	{
+		UsaDisc1,
+		UsaDisc2,
+		UndubDisc1,
+		UndubDisc2,
+	};
+
+	/**
+	 * The first image in Folder and its subfolders (as SurveyDiscs looks: .cue sheets first, the files they name not
+	 * again, hidden ones left out) that is that release's original disc: IdentifyDisc's release, and not patched (the
+	 * French translation's discs with the Japanese voices identify as the undub's, patched), whole, and a raw image (a
+	 * cooked one keeps no sound for the movies). Empty: none.
+	 */
+	std::filesystem::path FindOriginalDisc(const std::filesystem::path& Folder, EOriginalDisc Disc);
 }

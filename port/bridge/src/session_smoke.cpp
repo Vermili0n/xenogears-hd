@@ -4,6 +4,15 @@
 // XENO_TRANSLATION=<image>: the game plays that translation's disc (the Russian); XENO_MESSAGES=1: a line whenever the
 // field's open message windows change, with each one's map, number and codes as the core holds them.
 // XENO_CHEATS=<frame>:<cheat>;...: the cheat panel's cheats (FSession::Cheat) before those frames, its state printed around each.
+// XENO_MOVIE_SUBTITLE_TEST=1 (measuring only): the session shows its made-up subtitle line over every movie, and a second
+// session runs beside it without the variable, the same buttons and XENO_MOVIE asks (not the cheats, arenas or reloads):
+// at each movie picture the line must lie in its rectangle (FSession::TestSubtitleLine) and the movie picture must be the
+// other session's byte for byte; a "subtitle check" line says so at the end (e.g. map -1 and 1500 frames: the opening movie).
+// XENO_VOICES=ja|en: the voices from another disc (FSession::SetVoices: with XENO_TRANSLATION, the undub's or the USA's discs
+// found beside it or in the Games folder). With a voice disc held, a second session runs beside it without the variable, the
+// same buttons and XENO_MOVIE asks: at the frames both show of movie 13 (the Russian's has its subtitles burnt into the
+// picture, the USA's none) some picture must differ; a "voices check" line says so at the end (e.g. XENO_VOICES=en, the
+// Russian translation, map -1 and 2500 frames).
 
 #include "xeno_session.h"
 
@@ -14,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -51,6 +61,123 @@ namespace
 		}
 		return Out;
 	}
+
+	/** XENO_MOVIE_SUBTITLE_TEST's check (the file's head says what): its tallies over the movie pictures seen. */
+	struct FSubtitleCheck
+	{
+		int Pictures = 0, WithLine = 0, InGaps = 0, LineChanges = 0;
+		int PictureDiffers = 0, LineWrong = 0, LineMissing = 0, PlainLines = 0;
+		int LastPicture = 0, LastLine = 0;
+
+		/** After a frame of both sessions: a new movie picture compared and its line looked at. */
+		void Look(const Xeno::FSession& Shown, const Xeno::FSession& Plain)
+		{
+			const Xeno::FFrameInfo Now = Shown.Info();
+			if (Now.MovieSubtitle != LastLine)
+			{
+				++LineChanges;
+				LastLine = Now.MovieSubtitle;
+			}
+			if (Now.MoviePicture == 0 || Now.MoviePicture == LastPicture)
+			{
+				return;
+			}
+			LastPicture = Now.MoviePicture;
+			++Pictures;
+			std::vector<uint8_t> Picture, PlainPicture, Line;
+			int Width = 0, Height = 0, PlainWidth = 0, PlainHeight = 0, LineWidth = 0, LineHeight = 0;
+			const bool bPicture = Shown.MovieImage(Picture, Width, Height);
+			const bool bPlain = Plain.MovieImage(PlainPicture, PlainWidth, PlainHeight);
+			if (bPicture != bPlain || Width != PlainWidth || Height != PlainHeight || Picture != PlainPicture)
+			{
+				if (PictureDiffers++ < 5)
+				{
+					std::printf("subtitle check: movie picture %d (frame %d) differs from the plain session's\n", Now.MoviePicture, Now.MovieShownFrame);
+				}
+			}
+			PlainLines += Plain.Info().MovieSubtitle != 0 ? 1 : 0;
+			int Number = 0;
+			int Rect[4] = {};
+			const bool bExpected = Xeno::FSession::TestSubtitleLine(static_cast<uint32_t>(Now.MovieShownFrame), Width, Height, Number, Rect);
+			const bool bLine = Now.MovieSubtitle != 0 && Shown.MovieSubtitleImage(Line, LineWidth, LineHeight);
+			if (!bExpected)
+			{
+				++InGaps;
+				if (bLine)
+				{
+					++LineWrong;
+				}
+				return;
+			}
+			++WithLine;
+			if (!bLine)
+			{
+				++LineMissing;
+				return;
+			}
+			int Wrong = 0;
+			for (int Y = 0; Y < LineHeight && LineWidth == Width && LineHeight == Height; ++Y)
+			{
+				for (int X = 0; X < LineWidth; ++X)
+				{
+					const bool bInside = X >= Rect[0] && X < Rect[0] + Rect[2] && Y >= Rect[1] && Y < Rect[1] + Rect[3];
+					const uint8_t Alpha = Line[(static_cast<std::size_t>(Y) * LineWidth + X) * 4 + 3];
+					Wrong += bInside != (Alpha != 0) ? 1 : 0;
+				}
+			}
+			if (LineWidth != Width || LineHeight != Height || Wrong != 0)
+			{
+				if (LineWrong++ < 5)
+				{
+					std::printf("subtitle check: line of picture %d (frame %d) %dx%d over %dx%d, %d pixels off its rectangle %d,%d %dx%d\n", Now.MoviePicture,
+						Now.MovieShownFrame, LineWidth, LineHeight, Width, Height, Wrong, Rect[0], Rect[1], Rect[2], Rect[3]);
+				}
+			}
+		}
+	};
+
+	/** XENO_VOICES's check (the file's head says what): movie 13's pictures beside the plain session's. */
+	struct FVoicesCheck
+	{
+		/** The opening's movie whose Russian pictures carry their subtitles burnt in, the USA's none. */
+		static constexpr int Movie = 13;
+		int Pictures = 0, OtherMovies = 0, Compared = 0, Differs = 0;
+		int LastPicture = 0;
+
+		/** After a frame of both sessions: a new movie picture of the session with the voices, compared where both show the same frame of movie 13. */
+		void Look(const Xeno::FSession& Voiced, const Xeno::FSession& Plain)
+		{
+			const Xeno::FFrameInfo Now = Voiced.Info();
+			if (Now.MoviePicture == 0 || Now.MoviePicture == LastPicture)
+			{
+				return;
+			}
+			LastPicture = Now.MoviePicture;
+			++Pictures;
+			const Xeno::FFrameInfo Beside = Plain.Info();
+			if (Now.MovieNumber != Movie)
+			{
+				++OtherMovies;
+				return;
+			}
+			if (Beside.MoviePicture == 0 || Beside.MovieNumber != Movie || Beside.MovieShownFrame != Now.MovieShownFrame)
+			{
+				return;
+			}
+			++Compared;
+			std::vector<uint8_t> Picture, PlainPicture;
+			int Width = 0, Height = 0, PlainWidth = 0, PlainHeight = 0;
+			const bool bPicture = Voiced.MovieImage(Picture, Width, Height);
+			const bool bPlain = Plain.MovieImage(PlainPicture, PlainWidth, PlainHeight);
+			if (bPicture != bPlain || Width != PlainWidth || Height != PlainHeight || Picture != PlainPicture)
+			{
+				if (Differs++ < 3)
+				{
+					std::printf("voices check: movie %d picture %d (frame %d) differs from the plain session's\n", Movie, Now.MoviePicture, Now.MovieShownFrame);
+				}
+			}
+		}
+	};
 }
 
 int main(int Argc, char** Argv)
@@ -62,6 +189,12 @@ int main(int Argc, char** Argv)
 	}
 	Xeno::FSession Session;
 	const char* Translation = std::getenv("XENO_TRANSLATION");
+	// XENO_VOICES=ja|en: the voices from another disc (FSession::SetVoices; the file's head says what is checked).
+	const char* Voices = std::getenv("XENO_VOICES");
+	if (Voices != nullptr)
+	{
+		Session.SetVoices(Voices);
+	}
 	std::printf("open: '%s' language %s\n", Session.Open(Argv[1], Translation != nullptr ? Translation : "").c_str(), Session.Language().c_str());
 	const bool bMessages = std::getenv("XENO_MESSAGES") != nullptr;
 	std::vector<Xeno::FSession::FOpenMessage> LastMessages;
@@ -87,8 +220,33 @@ int main(int Argc, char** Argv)
 	std::string Listing;
 	const std::string CardText = Card != nullptr ? Card : "";
 	const std::size_t CardColon = CardText.rfind(':');
-	std::printf("enter: '%s'\n", (Card != nullptr ? Session.LoadCard(CardText.substr(0, CardColon), std::atoi(CardText.c_str() + CardColon + 1), Listing)
-		: Load != nullptr ? Session.LoadState(Load) : Map < 0 ? Session.PowerOn() : Session.EnterField(Map)).c_str());
+	const auto Enter = [&](Xeno::FSession& Into)
+	{
+		return Card != nullptr ? Into.LoadCard(CardText.substr(0, CardColon), std::atoi(CardText.c_str() + CardColon + 1), Listing)
+			: Load != nullptr ? Into.LoadState(Load) : Map < 0 ? Into.PowerOn() : Into.EnterField(Map);
+	};
+	std::printf("enter: '%s'\n", Enter(Session).c_str());
+	// XENO_MOVIE_SUBTITLE_TEST: the session beside it without the variable (the file's head says what is checked).
+	const bool bSubtitleCheck = std::getenv("XENO_MOVIE_SUBTITLE_TEST") != nullptr;
+	const std::string SubtitleTest = bSubtitleCheck ? std::getenv("XENO_MOVIE_SUBTITLE_TEST") : "";
+	std::unique_ptr<Xeno::FSession> Plain;
+	FSubtitleCheck SubtitleCheck;
+	if (bSubtitleCheck)
+	{
+		Plain = std::make_unique<Xeno::FSession>();
+		const std::string Opened = Plain->Open(Argv[1], Translation != nullptr ? Translation : "");
+		std::printf("subtitle check: plain session open '%s', enter '%s'\n", Opened.c_str(), Enter(*Plain).c_str());
+	}
+	// XENO_VOICES with a voice disc held: the session beside it without one (the file's head says what is checked).
+	std::unique_ptr<Xeno::FSession> VoicePlain;
+	FVoicesCheck VoicesCheck;
+	if (Voices != nullptr && Session.VoiceDiscsHeld() > 0)
+	{
+		VoicePlain = std::make_unique<Xeno::FSession>();
+		const std::string Opened = VoicePlain->Open(Argv[1], Translation != nullptr ? Translation : "");
+		std::printf("voices check: voice discs held %d; plain session open '%s', enter '%s'\n", Session.VoiceDiscsHeld(), Opened.c_str(),
+			Enter(*VoicePlain).c_str());
+	}
 	// XENO_ENTER_MAP=<map>: with XENO_LOAD, that map entered from the state's point of the story (FSession::EnterFieldKeeping).
 	if (const char* EnterMap = std::getenv("XENO_ENTER_MAP"); EnterMap != nullptr && Load != nullptr)
 	{
@@ -104,6 +262,7 @@ int main(int Argc, char** Argv)
 	const int WorldEvery = std::getenv("XENO_WORLD_EVERY") != nullptr ? std::atoi(std::getenv("XENO_WORLD_EVERY")) : 0;
 	std::vector<Xeno::FSurface> BuiltEvery;
 	double BuildTotalMs = 0.0, BuildLongestMs = 0.0;
+	long long GroundDrawnTotal = 0, GroundCutOutTotal = 0;
 	int BuildCount = 0;
 	int LastProgram = -2;
 	uint32_t LastHud = 0;
@@ -193,6 +352,14 @@ int main(int Argc, char** Argv)
 			const int Number = static_cast<int>(std::strtol(std::strchr(Movie, ':') + 1, &End, 10));
 			const int EndFrame = *End == ':' ? std::atoi(End + 1) : 1;
 			std::printf("movie %d asked before frame %d: '%s'\n", Number, Frame, Session.AskFieldMovie(Number, EndFrame).c_str());
+			if (Plain)
+			{
+				std::printf("subtitle check: plain session's movie asked: '%s'\n", Plain->AskFieldMovie(Number, EndFrame).c_str());
+			}
+			if (VoicePlain)
+			{
+				std::printf("voices check: plain session's movie asked: '%s'\n", VoicePlain->AskFieldMovie(Number, EndFrame).c_str());
+			}
 		}
 		// XENO_RELOAD=<frame>:<state>: that state loaded over the game running before that frame (as F9 loads one).
 		if (Reload != nullptr && Frame == ReloadFrame)
@@ -204,6 +371,35 @@ int main(int Argc, char** Argv)
 		{
 			std::printf("step %d: %s\n", Frame, Error.c_str());
 			break;
+		}
+		if (Plain)
+		{
+			// The plain session's frame without the variable (the session reads it at each movie picture), then it is back.
+			_putenv_s("XENO_MOVIE_SUBTITLE_TEST", "");
+			const std::string PlainError = Plain->Step(Held, 128, 128, false);
+			_putenv_s("XENO_MOVIE_SUBTITLE_TEST", SubtitleTest.c_str());
+			if (!PlainError.empty())
+			{
+				std::printf("subtitle check: plain session's step %d: %s\n", Frame, PlainError.c_str());
+				Plain.reset();
+			}
+			else
+			{
+				SubtitleCheck.Look(Session, *Plain);
+			}
+		}
+		if (VoicePlain)
+		{
+			const std::string PlainError = VoicePlain->Step(Held, 128, 128, false);
+			if (!PlainError.empty())
+			{
+				std::printf("voices check: plain session's step %d: %s\n", Frame, PlainError.c_str());
+				VoicePlain.reset();
+			}
+			else
+			{
+				VoicesCheck.Look(Session, *VoicePlain);
+			}
 		}
 		if (bMessages)
 		{
@@ -233,6 +429,9 @@ int main(int Argc, char** Argv)
 			BuildTotalMs += BuildMs;
 			BuildLongestMs = std::max(BuildLongestMs, BuildMs);
 			++BuildCount;
+			// XENO_GROUND: the polygons drawn from charts and those the cut-out rule sent today's way.
+			GroundDrawnTotal += Session.Info().GroundDrawn;
+			GroundCutOutTotal += Session.Info().GroundCutOut;
 			if (std::getenv("XENO_MAP_PAGES_EVERY") != nullptr)
 			{
 				std::printf("frame %d\n%s", Frame + 1, Session.DebugMap().c_str());
@@ -311,9 +510,28 @@ int main(int Argc, char** Argv)
 			LastMenu = Now.MenuMode;
 		}
 	}
+	if (bSubtitleCheck)
+	{
+		const FSubtitleCheck& C = SubtitleCheck;
+		const bool bPassed = Plain && C.WithLine > 0 && C.InGaps > 0 && C.PictureDiffers == 0 && C.LineWrong == 0 && C.LineMissing == 0;
+		std::printf("subtitle check: %s: movie pictures %d (with a line %d, in its gaps %d), line count changes %d; pictures unlike the plain session's %d, "
+					"lines off their rectangle %d, lines missing %d; the plain session's own lines %d\n",
+			bPassed ? "passed" : "FAILED", C.Pictures, C.WithLine, C.InGaps, C.LineChanges, C.PictureDiffers, C.LineWrong, C.LineMissing, C.PlainLines);
+	}
+	if (Voices != nullptr)
+	{
+		const FVoicesCheck& C = VoicesCheck;
+		const int Held = Session.VoiceDiscsHeld();
+		const bool bPassed = Held > 0 && VoicePlain && C.Compared > 0 && C.Differs > 0;
+		std::printf("voices check: %s: voice discs held %d; movie %d pictures at the same frame in both sessions %d, unlike the plain session's %d "
+					"(movie pictures seen %d, of other movies %d)\n",
+			Held == 0 ? "no voice disc held, nothing compared" : bPassed ? "passed" : "FAILED", Held, FVoicesCheck::Movie, C.Compared, C.Differs,
+			C.Pictures, C.OtherMovies);
+	}
 	if (BuildCount > 0)
 	{
-		std::printf("scene builds %d: mean %.2f ms, longest %.2f ms\n", BuildCount, BuildTotalMs / BuildCount, BuildLongestMs);
+		std::printf("scene builds %d: mean %.2f ms, longest %.2f ms; from charts %lld, cut-outs turned away %lld (sums over the builds)\n", BuildCount,
+			BuildTotalMs / BuildCount, BuildLongestMs, GroundDrawnTotal, GroundCutOutTotal);
 	}
 	const Xeno::FFrameInfo Info = Session.Info();
 	std::printf("map %d running %d drawn %d leader %d at %d %d %d, H %.0f\n", Info.Map, Info.bRunning, Info.bSceneDrawn, Info.Leader,

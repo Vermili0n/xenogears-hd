@@ -2,7 +2,9 @@
 
 #include "xeno_translation.h"
 
+#include "Foundation/HiddenFiles.h"
 #include "Media/CdImage.h"
+#include "Media/CueSheet.h"
 #include "Media/DiscIdentification.h"
 #include "Media/GameFileIndex.h"
 #include "Media/GameLibrary.h"
@@ -11,6 +13,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <fstream>
+#include <set>
+#include <sstream>
 #include <string_view>
 
 using namespace Weltall;
@@ -125,7 +130,19 @@ namespace Xeno
 
 		EDiscKind KindOfRelease(EDiscRelease Release)
 		{
-			return Release == EDiscRelease::UsaDisc1 ? EDiscKind::UsaDisc1 : Release == EDiscRelease::UsaDisc2 ? EDiscKind::UsaDisc2 : EDiscKind::Other;
+			// The undub's discs (and the French translation's with the Japanese voices) play as the USA's: the same game, the
+			// movies' sound and subtitles their own (FGameSession, VoiceDisc and MovieSubtitles). Patch by
+			// thousandwheels-coder (issue 6, 07.12.2026). The USA's come first in a survey (FGameLibrary's releases in
+			// EDiscRelease's order), so a folder with both plays the USA's as before.
+			if (Release == EDiscRelease::UsaDisc1 || Release == EDiscRelease::UndubDisc1)
+			{
+				return EDiscKind::UsaDisc1;
+			}
+			if (Release == EDiscRelease::UsaDisc2 || Release == EDiscRelease::UndubDisc2)
+			{
+				return EDiscKind::UsaDisc2;
+			}
+			return EDiscKind::Other;
 		}
 	}
 
@@ -208,5 +225,81 @@ namespace Xeno
 			Survey.Discs.push_back({Note.File, EDiscKind::Other, Note.Text});
 		}
 		return Survey;
+	}
+
+	std::filesystem::path FindOriginalDisc(const std::filesystem::path& Folder, EOriginalDisc Disc)
+	{
+		EDiscRelease Wanted = EDiscRelease::UndubDisc2;
+		switch (Disc)
+		{
+		case EOriginalDisc::UsaDisc1: Wanted = EDiscRelease::UsaDisc1; break;
+		case EOriginalDisc::UsaDisc2: Wanted = EDiscRelease::UsaDisc2; break;
+		case EOriginalDisc::UndubDisc1: Wanted = EDiscRelease::UndubDisc1; break;
+		case EOriginalDisc::UndubDisc2: Wanted = EDiscRelease::UndubDisc2; break;
+		}
+		// The images as FGameLibrary::Scan takes them: hidden ones left out, sheets first, the files a sheet names not again.
+		std::vector<std::filesystem::path> Candidates;
+		std::error_code Error;
+		for (auto Entry = std::filesystem::recursive_directory_iterator(Folder, std::filesystem::directory_options::skip_permission_denied, Error);
+			 !Error && Entry != std::filesystem::recursive_directory_iterator(); Entry.increment(Error))
+		{
+			if (IsHiddenFile(Entry->path()))
+			{
+				Entry.disable_recursion_pending();
+				continue;
+			}
+			std::error_code Quiet;
+			if (Entry->is_regular_file(Quiet) && IsDiscImage(Entry->path()))
+			{
+				Candidates.push_back(Entry->path());
+			}
+		}
+		const auto IsSheet = [](const std::filesystem::path& Path) { return LowerExtension(Path) == ".cue"; };
+		std::sort(Candidates.begin(), Candidates.end(), [&IsSheet](const std::filesystem::path& A, const std::filesystem::path& B) {
+			return IsSheet(A) != IsSheet(B) ? IsSheet(A) : A < B;
+		});
+		std::set<std::filesystem::path> SheetFiles;
+		for (const std::filesystem::path& Path : Candidates)
+		{
+			if (IsSheet(Path))
+			{
+				std::ifstream Stream(Path, std::ios::binary);
+				std::ostringstream Text;
+				Text << Stream.rdbuf();
+				if (const TResult<std::vector<FCueTrack>> Tracks = ParseCueSheet(Text.str(), Path.parent_path()))
+				{
+					for (const FCueTrack& Track : *Tracks)
+					{
+						SheetFiles.insert(Track.File.lexically_normal());
+					}
+				}
+			}
+			else if (SheetFiles.contains(Path.lexically_normal()))
+			{
+				continue;
+			}
+			auto Image = FCdImage::Open(Path);
+			if (!Image || !Image->IsRaw())
+			{
+				continue;
+			}
+			auto Opened = FIso9660::Open(std::move(*Image));
+			if (!Opened)
+			{
+				continue;
+			}
+			const TResult<FDiscIdentity> Identity = IdentifyDisc(*Opened);
+			if (!Identity || Identity->Release != Wanted || Identity->bPatched)
+			{
+				continue;
+			}
+			const TResult<FPsxExecutable> Executable = ReadBootExecutable(*Opened);
+			const TResult<FGameFileIndex> Index = Executable ? FGameFileIndex::Read(*Executable) : TResult<FGameFileIndex>(MakeError("no program"));
+			if (Index && HoldsEveryFile(*Opened, *Index))
+			{
+				return Path;
+			}
+		}
+		return {};
 	}
 }

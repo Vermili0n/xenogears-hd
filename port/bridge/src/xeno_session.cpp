@@ -23,6 +23,12 @@
 #include "Field/FieldGearDrawing.h"
 #include "Field/FieldSpriteModels.h"
 #include "Field/FieldMap.h"
+#include "Battle/BattleScene.h"
+#include "Battle/Show/BattleStageFiles.h"
+#include "Formats/Lzss.h"
+#include "WorldMap/WorldMapScene.h"
+#include "WorldMap/WorldMapTables.h"
+#include "WorldMap/WorldMapDrawingTables.h"
 #include "Game/BattleGameFiles.h"
 #include "Game/BattleGameProgram.h"
 #include "Game/BattlingGameProgram.h"
@@ -96,6 +102,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
@@ -130,6 +137,14 @@ namespace Xeno
 		 * one), main.gd's world shader draws the steps of its edges as slopes (vram.gdshaderinc, psx_smooth).
 		 */
 		constexpr float FlagSmooth = 128.0f;
+		/**
+		 * A world map terrain triangle of a dynamic cell drawn from VRAM under XENO_WORLD_GROUND (PushWorldChart): its tile's
+		 * whole 16 x 16 texels across the cell (one past the last at the far edges), sampled bilinear in main.gd's world
+		 * shader with the taps kept within the tile's texels (C2: the tile's first and last texel; a tap past an edge takes
+		 * the edge's texel), so neither the atlas neighbours nor the tile's opposite edge (a thin line along the cell's
+		 * border, as wrapping drew) shows; the texels, the animations and the palette's cycle and fog row stay VRAM's.
+		 */
+		constexpr float FlagTileSmooth = 256.0f;
 
 		/**
 		 * XENO_FLASH_COUNT=1 (for checks): what draws a colour over the whole screen, counted over the process and printed on
@@ -265,6 +280,74 @@ namespace Xeno
 		};
 		FPaletteCount PaletteCount;
 
+		/**
+		 * XENO_FRAME_RECORD=<folder> (for a whole-frame redraw of the heroes' sprites): each distinct assembled frame of a
+		 * sprite as the game draws it, once, as a line of <folder>/frames.jsonl (FImpl::RecordFrames). A frame is a battle
+		 * drawer's sprite parts (EBattleShowDrawer::Sprite, the glyphs left out) or a field character's (its shadow left
+		 * out), in the kernel's order (the PS1 draws the first part over the later ones); a frame already in the file (its
+		 * key, the line's first field) is not written again, nor one seen before in this process. Read once as the DLL
+		 * loads; unset, nothing is looked at.
+		 */
+		struct FFrameRecord
+		{
+			std::FILE* File = nullptr;
+			std::unordered_set<uint64> Seen;
+			long long Looked = 0, Written = 0, Known = 0;
+
+			FFrameRecord()
+			{
+				const char* Folder = std::getenv("XENO_FRAME_RECORD");
+				if (Folder == nullptr || *Folder == 0)
+				{
+					return;
+				}
+				std::error_code Error;
+				std::filesystem::create_directories(Folder, Error);
+				const std::filesystem::path Path = std::filesystem::path(Folder) / "frames.jsonl";
+				// The keys of a file from runs before: appended to, never written twice.
+				if (std::ifstream Before(Path); Before)
+				{
+					std::string Line;
+					while (std::getline(Before, Line))
+					{
+						constexpr std::string_view Head = "{\"key\":\"";
+						if (Line.size() >= Head.size() + 16 && Line.compare(0, Head.size(), Head) == 0)
+						{
+							Seen.insert(std::strtoull(Line.substr(Head.size(), 16).c_str(), nullptr, 16));
+						}
+					}
+				}
+				Known = static_cast<long long>(Seen.size());
+				File = std::fopen(Path.string().c_str(), "ab");
+				if (File == nullptr)
+				{
+					std::fprintf(stderr, "frame record: cannot open %s\n", Path.string().c_str());
+				}
+			}
+
+			~FFrameRecord()
+			{
+				if (File == nullptr)
+				{
+					return;
+				}
+				std::fclose(File);
+				std::fprintf(stderr, "frame record: %lld sprite frames looked at, %lld new written, %lld known before\n", Looked, Written, Known);
+			}
+		};
+		FFrameRecord FrameRecord;
+
+		/** A 64-bit FNV-1a over bytes, continued from Hash. */
+		uint64 Fnv64(const void* Data, std::size_t Size, uint64 Hash = 14695981039346656037ull)
+		{
+			const auto* Bytes = static_cast<const uint8*>(Data);
+			for (std::size_t Index = 0; Index < Size; ++Index)
+			{
+				Hash = (Hash ^ Bytes[Index]) * 1099511628211ull;
+			}
+			return Hash;
+		}
+
 		/** A corner as the shaders take it. */
 		struct FCorner
 		{
@@ -330,13 +413,15 @@ namespace Xeno
 		 * A triangle, or a quad as the GPU draws it: (0, 1, 2) and (1, 3, 2). Each triangle gets its face's normal, or
 		 * Facing (a quad kept facing the screen).
 		 */
-		void PushPrimitive(FMeshBuffers& Mesh, const std::array<FCorner, 4>& Corners, int Count, const FLook& Look, const std::array<float, 3>* Facing = nullptr)
+		void PushPrimitive(FMeshBuffers& Mesh, const std::array<FCorner, 4>& Corners, int Count, const FLook& Look, const std::array<float, 3>* Facing = nullptr,
+			const std::array<std::array<float, 3>, 4>* CornerNormals = nullptr)
 		{
 			const auto Triangle = [&](int A, int B, int C) {
 				const std::array<float, 3> Normal = Facing != nullptr ? *Facing : FaceNormal(Corners[A], Corners[B], Corners[C]);
 				for (int Index : {A, B, C})
 				{
-					Push(Mesh, Corners[static_cast<std::size_t>(Index)], Normal, Look);
+					// Each corner its own normal (a ground chart's polygon: the light varies smoothly across its neighbours).
+					Push(Mesh, Corners[static_cast<std::size_t>(Index)], CornerNormals != nullptr ? (*CornerNormals)[static_cast<std::size_t>(Index)] : Normal, Look);
 				}
 			};
 			Triangle(0, 1, 2);
@@ -345,6 +430,9 @@ namespace Xeno
 				Triangle(1, 3, 2);
 			}
 		}
+
+		/** The ground charts' smoothed normals (BuildWorld): faces meeting at a corner within this cosine (about 35 degrees) are averaged. */
+		static constexpr float SmoothCrease = 0.82f;
 
 		/** View space (x right, y down, z forward) to Godot's (y up, -z forward), scaled. */
 		std::array<float, 3> ToGodot(const std::array<float, 3>& View)
@@ -403,6 +491,278 @@ namespace Xeno
 				return Vram.TexelAt(Clut.X + (Word >> (Within * 8) & 255), Clut.Y);
 			}
 			return Word;
+		}
+
+		/**
+		 * XENO_WHOLE_FRAMES=<folder> (07.12.2026): heroes' frames redrawn whole (tools/whole_frames.py writes them with
+		 * <folder>/index.txt, or one such folder per hero inside it), drawn as one picture in place of the frame's pieces,
+		 * whose pictures, cut along the game's own grid, show seams. A frame is found by its signature
+		 * (WholeFrameSignature); one not in the index is drawn from its pieces as before. Read once as the DLL loads.
+		 */
+		/** The recolour tables of the whole-frame archives read (tools/pack_frames.py's tables.txt): id -> r g b dr dg db, ... */
+		std::unordered_map<int, std::vector<int>>& WholeFrameTables()
+		{
+			static std::unordered_map<int, std::vector<int>> Tables;
+			return Tables;
+		}
+
+		struct FWholeFrame
+		{
+			/** The picture's path, and its rectangle in the sprite's own pixels from its feet as it shows. */
+			std::string Picture;
+			int X0 = 0, Y0 = 0, X1 = 0, Y1 = 0;
+			/** Drawn flipped: the frame faces the other way than the picture. */
+			bool bMirror = false;
+			/** Its folder's number (FWholeFrames::Groups): a hero's pictures are asked for together. */
+			int Group = 0;
+		};
+
+		struct FWholeFrames
+		{
+			std::unordered_map<uint64, FWholeFrame> Frames;
+			/** Each folder's pictures, each once. */
+			std::vector<std::vector<std::string>> Groups;
+
+			FWholeFrames()
+			{
+				const char* Folder = std::getenv("XENO_WHOLE_FRAMES");
+				if (Folder == nullptr || *Folder == 0)
+				{
+					return;
+				}
+				Load(Folder);
+			}
+
+			/** The frames of XENO_WHOLE_FRAMES's entries, or of the pack's own (FSession::SetPack: "<pack zip>/xhd_frames"). */
+			void Load(const char* Folder)
+			{
+				// Several folders separated by ';' (08.12.2026: the heroes' frames_heroes before the NPC groups' frames),
+				// each read as one was (its own index, then each subfolder's); a signature an earlier folder gave wins.
+				// Entries in their order: a folder (its own index, then each subfolder's) or an archive (an entry ending in .zip:
+				// tools/pack_frames.py, format 1, read in place); a signature an earlier entry gave wins.
+				std::vector<std::pair<std::filesystem::path, bool>> Entries;
+				std::error_code Error;
+				std::istringstream Roots(Folder);
+				for (std::string Root; std::getline(Roots, Root, ';');)
+				{
+					if (Root.empty())
+					{
+						continue;
+					}
+					std::string Inner;
+					if (IsPackZipPath(Root) || PackZipOf(Root, Inner) != nullptr)
+					{
+						Entries.emplace_back(Root, true);
+						continue;
+					}
+					Entries.emplace_back(Root, false);
+					for (const auto& Entry : std::filesystem::directory_iterator(Root, Error))
+					{
+						if (Entry.is_directory(Error))
+						{
+							Entries.emplace_back(Entry.path(), false);
+						}
+					}
+				}
+				for (const auto& [Each, bArchive] : Entries)
+				{
+					if (bArchive)
+					{
+						ReadArchive(Each.generic_string());
+						continue;
+					}
+					std::ifstream Index(Each / "index.txt");
+					std::unordered_set<std::string> Pictures;
+					std::string Line;
+					while (std::getline(Index, Line))
+					{
+						if (Line.empty() || Line[0] == '#')
+						{
+							continue;
+						}
+						std::istringstream Fields(Line);
+						std::string Signature, Name;
+						FWholeFrame Frame;
+						int Mirror = 0;
+						if (Fields >> Signature >> Name >> Frame.X0 >> Frame.Y0 >> Frame.X1 >> Frame.Y1 >> Mirror)
+						{
+							Frame.Picture = (Each / Name).generic_string();
+							Frame.bMirror = Mirror != 0;
+							Frame.Group = static_cast<int>(Groups.size());
+							Pictures.insert(Frame.Picture);
+							Frames.emplace(std::strtoull(Signature.c_str(), nullptr, 16), std::move(Frame));
+						}
+					}
+					Groups.emplace_back(Pictures.begin(), Pictures.end());
+				}
+				std::fprintf(stderr, "whole frames: %zu signatures from %s\n", Frames.size(), Folder);
+			}
+
+			/**
+			 * An archive's index.txt and tables.txt (tools/pack_frames.py, format 1): each signature's picture key
+			 * "<archive>/<hash>.webp", "<hash>-t<table>.webp" when a table recolours it (WholeFramePictureEntry). The
+			 * archive is registered as a pack zip (its entries read in place by name, as the pack's pictures are). Its
+			 * pictures form no group: each is asked for when its frame is first found.
+			 */
+			void ReadArchive(const std::string& Archive)
+			{
+				// An archive of its own (a .zip: its entries by file name), or the frames' folder of the release's one zip
+				// (xhd_frames, already registered as the pack: its entries by whole name).
+				std::shared_ptr<const FPackZip> Zip;
+				std::string Inner;
+				if (Zip = PackZipOf(Archive, Inner); Zip != nullptr)
+				{
+					Inner += "/";
+				}
+				else if (const std::string Problem = OpenPackZip(Archive, Zip); !Problem.empty())
+				{
+					std::fprintf(stderr, "whole frames: %s\n", Problem.c_str());
+					return;
+				}
+				std::vector<uint8_t> Text;
+				if (Zip->Read(Inner + "tables.txt", Text))
+				{
+					std::istringstream Lines(std::string(Text.begin(), Text.end()));
+					for (std::string Line; std::getline(Lines, Line);)
+					{
+						if (Line.empty() || Line[0] == '#')
+						{
+							continue;
+						}
+						std::istringstream Fields(Line);
+						int Id = 0, Count = 0;
+						Fields >> Id >> Count;
+						std::vector<int> Table(static_cast<std::size_t>(std::max(Count, 0)) * 6);
+						for (int& Value : Table)
+						{
+							Fields >> Value;
+						}
+						if (Id > 0 && Fields)
+						{
+							WholeFrameTables()[Id] = std::move(Table);
+						}
+					}
+				}
+				std::size_t Read = 0;
+				if (Zip->Read(Inner + "index.txt", Text))
+				{
+					std::istringstream Lines(std::string(Text.begin(), Text.end()));
+					for (std::string Line; std::getline(Lines, Line);)
+					{
+						if (Line.empty() || Line[0] == '#')
+						{
+							continue;
+						}
+						std::istringstream Fields(Line);
+						std::string Signature, Name;
+						FWholeFrame Frame;
+						int Mirror = 0, Table = 0;
+						if (Fields >> Signature >> Name >> Frame.X0 >> Frame.Y0 >> Frame.X1 >> Frame.Y1 >> Mirror >> Table)
+						{
+							// Its own archive: the picture by its file name; the one zip's: by its whole name in xhd_frames.
+							std::string Base = Inner.empty() ? Name.substr(Name.find_last_of('/') + 1) : Name;
+							if (Table != 0 && Base.size() > 5)
+							{
+								Base = Base.substr(0, Base.size() - 5) + "-t" + std::to_string(Table) + ".webp";
+							}
+							Frame.Picture = Archive + "/" + Base;
+							Frame.bMirror = Mirror != 0;
+							Frame.Group = static_cast<int>(Groups.size());
+							Frames.emplace(std::strtoull(Signature.c_str(), nullptr, 16), std::move(Frame));
+							++Read;
+						}
+					}
+				}
+				Groups.emplace_back();
+				std::fprintf(stderr, "whole frames: archive %s: %zu signatures, %zu tables\n", Archive.c_str(), Read, WholeFrameTables().size());
+			}
+		};
+		FWholeFrames WholeFrames;
+
+		/**
+		 * A sprite frame's signature (tools/whole_frames.py's signature): its parts as they show, order aside - each one's
+		 * rectangle in the sprite's own pixels (its corners over its own size in texels: a pixel's units) and its texels
+		 * as they face (a part whose corners run against its texels along x or y shows them flipped), a transparent texel
+		 * (colour 0) all zeros. Unit: the first part's own units per pixel. 0 when the parts are not one frame's (other
+		 * matrices, units that differ).
+		 */
+		uint64 WholeFrameSignature(const FVram& Vram, const std::vector<const FSpriteQuad*>& Parts, float& Unit)
+		{
+			using FItem = std::tuple<int32, int32, int32, int32, uint64>;
+			std::vector<FItem> Items;
+			Items.reserve(Parts.size());
+			Unit = 0.0f;
+			std::vector<uint8> Rgba;
+			for (const FSpriteQuad* Part : Parts)
+			{
+				const FSpriteQuad& Quad = *Part;
+				if (Quad.Matrix.M != Parts.front()->Matrix.M || Quad.Matrix.T != Parts.front()->Matrix.T)
+				{
+					return 0;
+				}
+				const FTexturePage Page = FTexturePage::FromPortAttribute(Quad.TexturePage);
+				const FClutPosition Clut = FClutPosition::FromPortAttribute(Quad.Clut);
+				const int FirstU = std::min<int>(Quad.U0, Quad.U1), FirstV = std::min<int>(Quad.V0, Quad.V1);
+				const int Wide = std::max(1, std::abs(Quad.U1 - Quad.U0)), High = std::max(1, std::abs(Quad.V1 - Quad.V0));
+				const bool bFlipX = (Quad.Corners[1][0] - Quad.Corners[0][0]) * (Quad.U1 - Quad.U0) < 0;
+				const bool bFlipY = (Quad.Corners[2][1] - Quad.Corners[0][1]) * (Quad.V1 - Quad.V0) < 0;
+				const int32 Size[2] = {Wide, High};
+				Rgba.assign(static_cast<std::size_t>(Wide * High * 4), 0);
+				for (int Row = 0; Row < High; ++Row)
+				{
+					for (int Column = 0; Column < Wide; ++Column)
+					{
+						const uint16 Colour = TexelColor(Vram, Page, Clut, FirstU + Column, FirstV + Row);
+						if (Colour == 0)
+						{
+							continue;
+						}
+						uint8* At = &Rgba[static_cast<std::size_t>(((bFlipY ? High - 1 - Row : Row) * Wide + (bFlipX ? Wide - 1 - Column : Column)) * 4)];
+						At[0] = static_cast<uint8>((Colour & 31) * 255 / 31);
+						At[1] = static_cast<uint8>((Colour >> 5 & 31) * 255 / 31);
+						At[2] = static_cast<uint8>((Colour >> 10 & 31) * 255 / 31);
+						At[3] = 255;
+					}
+				}
+				const uint64 Texels = Fnv64(Rgba.data(), Rgba.size(), Fnv64(Size, sizeof(Size)));
+				float MinX = 1e9f, MinY = 1e9f, MaxX = -1e9f, MaxY = -1e9f;
+				for (const FGteVector& Corner : Quad.Corners)
+				{
+					MinX = std::min(MinX, static_cast<float>(Corner[0]));
+					MaxX = std::max(MaxX, static_cast<float>(Corner[0]));
+					MinY = std::min(MinY, static_cast<float>(Corner[1]));
+					MaxY = std::max(MaxY, static_cast<float>(Corner[1]));
+				}
+				const float PartUnit = (MaxX - MinX) / static_cast<float>(Wide);
+				if (PartUnit <= 0.0f || (Unit > 0.0f && std::abs(PartUnit - Unit) > Unit * 0.02f))
+				{
+					return 0;
+				}
+				Unit = Unit > 0.0f ? Unit : PartUnit;
+				// Python's round (half to even), as the default rounding mode's nearbyint.
+				Items.emplace_back(static_cast<int32>(std::nearbyint(MinX / PartUnit)), static_cast<int32>(std::nearbyint(MinY / PartUnit)),
+					static_cast<int32>(std::nearbyint(MaxX / PartUnit)), static_cast<int32>(std::nearbyint(MaxY / PartUnit)), Texels);
+			}
+			std::sort(Items.begin(), Items.end());
+			std::vector<uint8> Data;
+			Data.reserve(4 + Items.size() * 24);
+			const auto Put = [&Data](uint64 Value, int Bytes)
+			{
+				for (int Byte = 0; Byte < Bytes; ++Byte)
+				{
+					Data.push_back(static_cast<uint8>(Value >> (Byte * 8)));
+				}
+			};
+			Put(Items.size(), 4);
+			for (const FItem& Item : Items)
+			{
+				Put(static_cast<uint32>(std::get<0>(Item)), 4);
+				Put(static_cast<uint32>(std::get<1>(Item)), 4);
+				Put(static_cast<uint32>(std::get<2>(Item)), 4);
+				Put(static_cast<uint32>(std::get<3>(Item)), 4);
+				Put(std::get<4>(Item), 8);
+			}
+			return Fnv64(Data.data(), Data.size());
 		}
 
 		uint64 PackKey(uint32 Upload, uint32 Palette)
@@ -690,9 +1050,126 @@ namespace Xeno
 		C3.clear();
 	}
 
+	std::string WholeFramePictureEntry(const std::string& Key, int& Table)
+	{
+		Table = 0;
+		const std::size_t Slash = Key.find_last_of('/');
+		const std::size_t Mark = Key.rfind("-t");
+		if (Slash == std::string::npos || Mark == std::string::npos || Mark < Slash || Key.size() < 5 || Key.compare(Key.size() - 5, 5, ".webp") != 0)
+		{
+			return Key;
+		}
+		Table = std::atoi(Key.c_str() + Mark + 2);
+		return Key.substr(0, Mark) + ".webp";
+	}
+
+	bool RecolourWholeFrame(int Table, uint8_t* Rgba, std::size_t Pixels)
+	{
+		const auto Found = WholeFrameTables().find(Table);
+		if (Found == WholeFrameTables().end() || Found->second.empty())
+		{
+			return false;
+		}
+		const std::vector<int>& Entries = Found->second;
+		const std::size_t Count = Entries.size() / 6;
+		// The nearest entry of a colour, once per colour (a frame holds a few dozen).
+		std::unordered_map<uint32, std::size_t> Nearest;
+		for (std::size_t Pixel = 0; Pixel < Pixels; ++Pixel)
+		{
+			uint8_t* At = Rgba + Pixel * 4;
+			if (At[3] == 0)
+			{
+				At[0] = At[1] = At[2] = 0;
+				continue;
+			}
+			const uint32 Colour = static_cast<uint32>(At[0]) | static_cast<uint32>(At[1]) << 8 | static_cast<uint32>(At[2]) << 16;
+			auto Seen = Nearest.find(Colour);
+			if (Seen == Nearest.end())
+			{
+				std::size_t Best = 0;
+				long long BestDistance = -1;
+				for (std::size_t Entry = 0; Entry < Count; ++Entry)
+				{
+					const long long R = static_cast<long long>(At[0]) - Entries[Entry * 6];
+					const long long G = static_cast<long long>(At[1]) - Entries[Entry * 6 + 1];
+					const long long B = static_cast<long long>(At[2]) - Entries[Entry * 6 + 2];
+					const long long Distance = R * R + G * G + B * B;
+					if (BestDistance < 0 || Distance < BestDistance)
+					{
+						BestDistance = Distance;
+						Best = Entry;
+					}
+				}
+				Seen = Nearest.emplace(Colour, Best).first;
+			}
+			const int* Shift = &Entries[Seen->second * 6 + 3];
+			for (int Channel = 0; Channel < 3; ++Channel)
+			{
+				At[Channel] = static_cast<uint8_t>(std::clamp(static_cast<int>(At[Channel]) + Shift[Channel], 0, 255));
+			}
+		}
+		return true;
+	}
+
 	struct FSession::FImpl
 	{
 		FGameLibrary Library;
+
+		/**
+		 * The release's one zip (tools/pack_all.py, 08.12.2026): the whole frames (xhd_frames/), the battle stages' and
+		 * field maps' ground (xhd_ground/battle/, xhd_ground/field/) and the world map's (xhd_world/) taken from the pack
+		 * itself where XENO_WHOLE_FRAMES / XENO_GROUND / XENO_WORLD_GROUND is not set (set, even "off", it rules as
+		 * before). Once a process. The roots taken are given to the display (PackPartRoots).
+		 */
+		void TakePackParts(const std::string& ZipPath, const FPackZip& Zip)
+		{
+			if (bPackPartsTaken)
+			{
+				return;
+			}
+			bPackPartsTaken = true;
+			// XENO_LOOSE_FALLBACK=1 (play.cmd, play_work.cmd): the variables name the loose folders only for a pack without
+			// these parts; a pack that has a part takes it from itself, what was read from the folders dropped.
+			static const bool bFallback = std::getenv("XENO_LOOSE_FALLBACK") != nullptr && std::string(std::getenv("XENO_LOOSE_FALLBACK")) == "1";
+			const auto Unset = [](const char* Variable) {
+				const char* Value = std::getenv(Variable);
+				return Value == nullptr || *Value == 0 || bFallback;
+			};
+			if (bFallback && Zip.HasFile("xhd_frames/index.txt"))
+			{
+				WholeFrames.Frames.clear();
+				WholeFrames.Groups.clear();
+			}
+			if (bFallback && (Zip.HasFolder("xhd_ground/battle") || Zip.HasFolder("xhd_ground/field")))
+			{
+				Grounds.Parts.clear();
+			}
+			if (Unset("XENO_WHOLE_FRAMES") && Zip.HasFile("xhd_frames/index.txt"))
+			{
+				PackFrames = ZipPath + "/xhd_frames";
+				WholeFrames.Load(PackFrames.c_str());
+			}
+			if (Unset("XENO_GROUND"))
+			{
+				for (const char* Part : {"xhd_ground/battle", "xhd_ground/field"})
+				{
+					if (Zip.HasFolder(Part))
+					{
+						PackGround += (PackGround.empty() ? "" : ";") + ZipPath + "/" + Part;
+					}
+				}
+				if (!PackGround.empty())
+				{
+					Grounds.Load(PackGround.c_str());
+				}
+			}
+			if (Unset("XENO_WORLD_GROUND") && Zip.HasFolder("xhd_world"))
+			{
+				PackWorld = WorldCharts.Root = ZipPath + "/xhd_world";
+			}
+		}
+		bool bPackPartsTaken = false;
+		std::string PackFrames, PackGround, PackWorld;
 		const FIso9660* Disc = nullptr;
 		/** A translation's disc opened by itself (Open's TranslationImage), which Disc then is. */
 		std::unique_ptr<FIso9660> TranslationDisc;
@@ -750,6 +1227,13 @@ namespace Xeno
 			std::string File;
 		};
 		std::array<FAddedDisc, 2> AddedDiscs;
+		/**
+		 * The voices from another disc (SetVoices): "ja" the undub's, "en" the USA's, empty the disc played's own. The voice
+		 * discs Open found for a translation played (FindOriginalDisc), given to every session powered on (AddVoiceDisc),
+		 * which reads its movies and battle voices from them; before the session, which must not outlive them.
+		 */
+		std::string VoiceChoice;
+		std::array<FAddedDisc, 2> VoiceDiscs;
 		/** The game's own saves (SetSaveFolder), given to every session powered on; before the session, which must not outlive it. */
 		std::unique_ptr<FSaveStore> Saves;
 		std::unique_ptr<FGameSession> Session;
@@ -912,8 +1396,11 @@ namespace Xeno
 					std::fprintf(stderr, "xeno: disc %d at %s cannot be used: %s\n", Number + 1, Utf8Of(File).c_str(), Why.c_str());
 					return;
 				}
-				const std::string Release = bTranslation ? std::string("rus") : std::string("usa");
-				Opened.Id = Release + ".disc" + std::to_string(Number + 1);
+				// Named as Open names the disc played (DiscId): the Russian translation's "rus.disc<N>", any other as Weltall
+				// knows it (an undub's "usa.undub.disc2", a patched copy's ".patched" after its release's).
+				const TResult<FDiscIdentity> Taken = bTranslation ? TResult<FDiscIdentity>(MakeError("the translation's")) : IdentifyDisc(*Opened.Disc);
+				Opened.Id = Taken ? std::string(DiscReleaseId(Taken->Release)) + (Taken->bPatched ? ".patched" : "")
+					: (bTranslation ? std::string("rus") : std::string("usa")) + ".disc" + std::to_string(Number + 1);
 				Opened.File = Utf8Of(File);
 				Added = std::move(Opened);
 				std::fprintf(stderr, "xeno: disc %d found where the game asked for it: %s\n", Number + 1, Added.File.c_str());
@@ -956,7 +1443,13 @@ namespace Xeno
 		/** Which of the sweep's tallies a primitive that asks for a pack picture goes into (particles go into none). */
 		enum class ETally : uint8 { None, Sprite, Screen };
 		/** The sweep's tallies (FFrameInfo has what each means): sprites and scenery per BuildWorld, the 2D layer per BuildScreen. */
-		int SpritePieces = 0, SpriteHd = 0, SpritePartial = 0, SpriteVram = 0, SpriteNoUpload = 0, SpriteAllInPack = 0, SpriteSplitGaps = 0;
+		int SpritePieces = 0, SpriteHd = 0, SpritePartial = 0, SpriteVram = 0, SpriteNoUpload = 0, SpriteAllInPack = 0, SpriteSplitGaps = 0, WholeFramesDrawn = 0;
+		/** The whole frames' folders (FWholeFrames::Groups) whose pictures were asked for. */
+		std::unordered_set<int> WholeGroupsAsked;
+		/** A battle frame's sprite drawers' whole frames (FindBattleWholeFrames): the picture, the parts' units per pixel, drawn yet. */
+		std::vector<const FWholeFrame*> BattleWholeFrame;
+		std::vector<float> BattleWholeFrameUnit;
+		std::vector<char> BattleWholeFrameDrawn;
 		int ScreenTextured = 0, ScreenHd = 0, ScreenNoUpload = 0, ScreenAllInPack = 0;
 		/** Sprite pieces and 2D primitives drawn from VRAM (in whole or in part) because their picture is not loaded yet. */
 		int SpriteWaiting = 0, ScreenWaiting = 0;
@@ -1519,6 +2012,20 @@ namespace Xeno
 					Session->AddDisc(static_cast<int32>(Number), AddedDiscs[Number].Disc->Image(), *AddedDiscs[Number].Index);
 				}
 			}
+			// The voices from another disc (SetVoices, Open found them): its movies and battle voices read from it.
+			bool bVoiceDisc = false;
+			if (!VoiceChoice.empty())
+			{
+				const EVoiceLanguage Language = VoiceChoice == "ja" ? EVoiceLanguage::Japanese : EVoiceLanguage::English;
+				for (std::size_t Number = 0; Number < VoiceDiscs.size(); ++Number)
+				{
+					if (VoiceDiscs[Number].Index)
+					{
+						Session->AddVoiceDisc(Language, static_cast<int32>(Number), VoiceDiscs[Number].Disc->Image(), *VoiceDiscs[Number].Index);
+						bVoiceDisc = true;
+					}
+				}
+			}
 			if (!Drive)
 			{
 				Drive = std::make_unique<FDiscDrive>(*this);
@@ -1548,6 +2055,12 @@ namespace Xeno
 			if (bEncountersOff)
 			{
 				Settings.Balance.Encounters = EEncounterRate::None;
+			}
+			// The undub's voices: Automatic would be the English, the translation played as USA disc 1 (English voices from
+			// the USA's disc are Automatic's already).
+			if (bVoiceDisc && VoiceChoice == "ja")
+			{
+				Settings.VoiceLanguage = EVoiceLanguage::Japanese;
 			}
 			Session->SetSettings(Settings);
 			// The Menu the field (and the title) runs inside itself, as Weltall's game screen gives it (GameLoopScreen.cpp,
@@ -1584,7 +2097,43 @@ namespace Xeno
 		{
 			char Name[32];
 			std::snprintf(Name, sizeof(Name), "%x-%x", static_cast<uint32>(Key >> 32), static_cast<uint32>(Key));
+			if (Kind == OverlayKind)
+			{
+				return OverlayFolder + "/" + Name + ".png";
+			}
 			return PackFolder + "/" + Name + (Kind == 2 ? ".png" : ".bc7");
+		}
+
+		/**
+		 * XENO_PACK_OVERLAY=<folder> (07.12.2026): pictures put over the pack's, by the same names (<upload>-<palette>.png):
+		 * the scenery's tile atlases repaired (tools/tile_atlas.py), the pack itself untouched. Read with the pack (SetPack).
+		 */
+		static constexpr uint8 OverlayKind = 3;
+		std::string OverlayFolder;
+
+		void AddPackOverlay()
+		{
+			const char* Folder = std::getenv("XENO_PACK_OVERLAY");
+			if (Folder == nullptr || *Folder == 0)
+			{
+				return;
+			}
+			OverlayFolder = std::filesystem::path(Folder).generic_string();
+			int Count = 0;
+			std::error_code Error;
+			for (std::filesystem::directory_iterator Entry(std::filesystem::u8path(Folder), Error), End; !Error && Entry != End; Entry.increment(Error))
+			{
+				if (Entry->path().extension() != ".png")
+				{
+					continue;
+				}
+				if (const auto Name = BeetleTextureNameOf(Entry->path().stem().string()))
+				{
+					Pack[PackKey(Name->Upload, Name->Palette)] = OverlayKind;
+					++Count;
+				}
+			}
+			std::fprintf(stderr, "pack overlay: %d pictures from %s\n", Count, Folder);
 		}
 
 		const uint8* InPack(uint64 Key) const
@@ -3056,7 +3605,7 @@ namespace Xeno
 		 * laid in (its texels across 0-1, taps kept inside the polygon's texels) where the page has any, else from VRAM.
 		 */
 		void PushScenery(FCollector& Into, const FVram& Vram, std::array<FCorner, 4> Corners, int Count, FLook Look, bool bTextured,
-			const FTexturePage& Page, const FClutPosition& Clut, EBlend Blend)
+			const FTexturePage& Page, const FClutPosition& Clut, EBlend Blend, const std::array<std::array<float, 3>, 4>* CornerNormals = nullptr)
 		{
 			const uint32 PageView = PackTextureView(Page, Clut);
 			// Every lookup for a model's polygon (its page's pictures, the report's notes) is the scenery's: the palette hold's class.
@@ -3168,7 +3717,7 @@ namespace Xeno
 				++Waiting;
 				++FromVram;
 				++SceneryVram;
-				PushPrimitive(Into.Get(Blend, {}), Corners, Count, Look);
+				PushPrimitive(Into.Get(Blend, {}), Corners, Count, Look, nullptr, CornerNormals);
 			}
 			else if (bPictures)
 			{
@@ -3197,17 +3746,17 @@ namespace Xeno
 					Corner.V /= 256.0f;
 				}
 				++HdUpload;
-				PushPrimitive(Into.Get(Blend, Key), Corners, Count, Look);
+				PushPrimitive(Into.Get(Blend, Key), Corners, Count, Look, nullptr, CornerNormals);
 			}
 			else if (bTextured)
 			{
 				++FromVram;
 				++SceneryVram;
-				PushPrimitive(Into.Get(Blend, {}), Corners, Count, Look);
+				PushPrimitive(Into.Get(Blend, {}), Corners, Count, Look, nullptr, CornerNormals);
 			}
 			else
 			{
-				PushPrimitive(Into.Get(Blend, {}), Corners, Count, Look);
+				PushPrimitive(Into.Get(Blend, {}), Corners, Count, Look, nullptr, CornerNormals);
 			}
 		}
 
@@ -3572,6 +4121,11 @@ namespace Xeno
 			bBattleDrawing = true;
 			bBattleToScreen = bToScreen;
 			BattleWhole = BattleClipped = BattleBehind = 0;
+			BattleWholeFrame.clear();
+			if (PartShapes.size() > 4096)
+			{
+				PartShapes.clear();
+			}
 			OrderCount = 0;
 			CurrentOrder = 0.0f;
 			BattleDistance = static_cast<float>(std::max<int32>(Frame.ProjectionDistance, 1));
@@ -3583,6 +4137,7 @@ namespace Xeno
 			if (Frame.Vram != nullptr)
 			{
 				WarmBattleSpriteHits(Frame, *Frame.Vram);
+				FindBattleWholeFrames(Frame, *Frame.Vram);
 			}
 		}
 
@@ -3592,6 +4147,111 @@ namespace Xeno
 		 * found (bHitsOnly). Its own lookup, on the frames a sprite fades in with its shadow drawn and the sprite not,
 		 * left the lookups by content a miss the sprite kept (a wolf of the forest in its original pixels).
 		 */
+		/**
+		 * A sprite frame's whole picture (FWholeFrames) when it has one and it is loaded; nullptr otherwise. The first frame
+		 * of a folder found asks for all its pictures, so the frames after find theirs loaded. Unit: the parts' own units
+		 * per pixel. XENO_WHOLE_LOG=1: each lookup on stderr, Who saying whose.
+		 */
+		template <typename FWho>
+		const FWholeFrame* FindWholeFrame(const FVram& Vram, const std::vector<const FSpriteQuad*>& Parts, float& Unit, FWho Who)
+		{
+			const uint64 Signature = WholeFrameSignature(Vram, Parts, Unit);
+			const auto Found = Signature != 0 ? WholeFrames.Frames.find(Signature) : WholeFrames.Frames.end();
+			const bool bFound = Found != WholeFrames.Frames.end();
+			if (bFound && WholeGroupsAsked.insert(Found->second.Group).second)
+			{
+				for (const std::string& Picture : WholeFrames.Groups[static_cast<std::size_t>(Found->second.Group)])
+				{
+					IsReady(Picture);
+				}
+			}
+			const bool bReady = bFound && IsReady(Found->second.Picture);
+			static const bool bLog = std::getenv("XENO_WHOLE_LOG") != nullptr;
+			if (bLog)
+			{
+				std::fprintf(stderr, "whole: frame %lld %s: signature %016llx %s\n", FramesAfter, Who().c_str(), static_cast<unsigned long long>(Signature),
+					!bFound ? "not found" : bReady ? "drawn" : "loading");
+			}
+			return bReady ? &Found->second : nullptr;
+		}
+
+		/** Each sprite drawer's whole frame for this battle frame (FindWholeFrame; AddBattleQuad draws it). */
+		void FindBattleWholeFrames(const FBattleShowFrame& Frame, const FVram& Vram)
+		{
+			BattleWholeFrame.assign(Frame.Drawers.size(), nullptr);
+			BattleWholeFrameUnit.assign(Frame.Drawers.size(), 0.0f);
+			BattleWholeFrameDrawn.assign(Frame.Drawers.size(), 0);
+			if (WholeFrames.Frames.empty() || !Options.bHd || !Options.bHdSprites)
+			{
+				return;
+			}
+			// The recorder's parts of a drawer (RecordFrames): a sprite drawer's quads with a cell; a drawer with a
+			// half-transparent part (a fade, a flash) stays in pieces.
+			std::vector<std::vector<const FSpriteQuad*>> Parts(Frame.Drawers.size());
+			std::vector<char> Plain(Frame.Drawers.size(), 1);
+			for (const FBattleShowQuad& Entry : Frame.Quads)
+			{
+				const FSpriteQuad& Quad = Entry.Quad;
+				const bool bPart = WithoutTask8() || Quad.CellV0 != 0 || Quad.CellV1 != 0;
+				if (Entry.Drawer < Frame.Drawers.size() && Frame.Drawers[Entry.Drawer].Kind == EBattleShowDrawer::Sprite && bPart)
+				{
+					Parts[Entry.Drawer].push_back(&Quad);
+					Plain[Entry.Drawer] = Plain[Entry.Drawer] && (Quad.ColorCode >> 25 & 1) == 0;
+				}
+			}
+			for (std::size_t Drawer = 0; Drawer < Parts.size(); ++Drawer)
+			{
+				if (!Parts[Drawer].empty() && Plain[Drawer])
+				{
+					BattleWholeFrame[Drawer] = FindWholeFrame(Vram, Parts[Drawer], BattleWholeFrameUnit[Drawer], [&] { return "battle drawer " + std::to_string(Drawer); });
+				}
+			}
+		}
+
+		/** A drawer's whole frame (FindBattleWholeFrames) drawn at its first part, in the frame's drawing order there. */
+		void AddBattleWholeFrame(FCollector& Into, const FSpriteQuad& First, std::size_t Drawer)
+		{
+			const FWholeFrame& Picture = *BattleWholeFrame[Drawer];
+			const float Unit = BattleWholeFrameUnit[Drawer];
+			const float Z = static_cast<float>(First.Corners[0][2]);
+			std::array<std::array<float, 3>, 4> View{};
+			for (std::size_t Corner = 0; Corner < 4; ++Corner)
+			{
+				const float X = static_cast<float>((Corner & 1) != 0 ? Picture.X1 : Picture.X0) * Unit;
+				const float Y = static_cast<float>((Corner & 2) != 0 ? Picture.Y1 : Picture.Y0) * Unit;
+				for (std::size_t Row = 0; Row < 3; ++Row)
+				{
+					View[Corner][Row] = (static_cast<float>(First.Matrix.M[Row][0]) * X + static_cast<float>(First.Matrix.M[Row][1]) * Y
+						+ static_cast<float>(First.Matrix.M[Row][2]) * Z) / static_cast<float>(FGteMatrix::One) + static_cast<float>(First.Matrix.T[Row]);
+				}
+			}
+			if (!InFront(View, 4))
+			{
+				return;
+			}
+			NextOrder();
+			std::array<FCorner, 4> Quad{};
+			for (std::size_t Corner = 0; Corner < 4; ++Corner)
+			{
+				Quad[Corner].Pos = BattlePlace(View[Corner]);
+				Quad[Corner].Color = {static_cast<uint8_t>(First.ColorCode), static_cast<uint8_t>(First.ColorCode >> 8), static_cast<uint8_t>(First.ColorCode >> 16)};
+				Quad[Corner].U = ((Corner & 1) != 0) != Picture.bMirror ? 1.0f : 0.0f;
+				Quad[Corner].V = (Corner & 2) != 0 ? 1.0f : 0.0f;
+			}
+			FLook Look;
+			SetPage(Look, FTexturePage::FromPortAttribute(First.TexturePage), FClutPosition::FromPortAttribute(First.Clut));
+			Look.Flags = (First.ColorCode >> 24 & 1) != 0 ? FlagRaw : 0.0f;
+			Look.Order = CurrentOrder;
+			Look.Clamp = {0.0f, 0.0f, 1.0f, 1.0f};
+			static const std::array<float, 3> Facing{0.0f, 0.5f, 0.866f};
+			PushPrimitive(Into.Get(EBlend::Opaque, Picture.Picture), Quad, 4, Look, &Facing);
+			++WholeFramesDrawn;
+			if (Dumping2D())
+			{
+				Dump("whole frame battle drawer %zu: %s%s\n", Drawer, Picture.Picture.c_str(), Picture.bMirror ? " mirrored" : "");
+			}
+		}
+
 		void WarmBattleSpriteHits(const FBattleShowFrame& Frame, const FVram& Vram)
 		{
 			if (!Options.bHd || !Options.bHdSprites || Pack.empty())
@@ -3808,6 +4468,16 @@ namespace Xeno
 			// BattleFrameDraw.cpp AddQuad gives every quad that). A quad that is no part's has no cell (FSpriteQuad::CellV0/V1 0).
 			const bool bPart = WithoutTask8() || Quad.CellV0 != 0 || Quad.CellV1 != 0;
 			BattleGlyphs += !bPart && !bShadow ? 1 : 0;
+			// A drawer drawn as its whole frame (FindBattleWholeFrames): the picture at its first part, the parts not.
+			if (!bShadow && bPart && Entry.Drawer < BattleWholeFrame.size() && BattleWholeFrame[Entry.Drawer] != nullptr)
+			{
+				if (BattleWholeFrameDrawn[Entry.Drawer] == 0)
+				{
+					BattleWholeFrameDrawn[Entry.Drawer] = 1;
+					AddBattleWholeFrame(Into, Quad, Entry.Drawer);
+				}
+				return;
+			}
 			if (Report != nullptr)
 			{
 				Report->Who = "battle quad, drawer " + std::to_string(Entry.Drawer) + " of kind "
@@ -3984,6 +4654,10 @@ namespace Xeno
 			bool bPortRows = false;
 			uint8 Code = 0;
 			bool bModel = false;
+			// XENO_GROUND_DUMP (FGroundDump): the model polygon drawn, for its line.
+			const FBattleDrawnPart* DumpPart = nullptr;
+			const FMdlPrimitive* DumpPrimitive = nullptr;
+			int DumpNumber = -1;
 			switch (Link.Kind)
 			{
 			case EBattleObjectDraw::Polygon:
@@ -3995,6 +4669,9 @@ namespace Xeno
 				const FBattleDrawnPolygon& Drawn = Objects.Polygons[Link.Index];
 				const FBattleDrawnPart& Part = Objects.Parts[Drawn.Part];
 				const FMdlPrimitive& Primitive = Part.Part->Primitives[Drawn.Number];
+				DumpPart = &Part;
+				DumpPrimitive = &Primitive;
+				DumpNumber = static_cast<int>(Drawn.Number);
 				const FMdlPrimitiveTraits& Traits = Primitive.Traits();
 				Count = Traits.Corners;
 				for (std::size_t Corner = 0; Corner < Traits.Corners; ++Corner)
@@ -4148,11 +4825,889 @@ namespace Xeno
 				Corners[Corner].U = Texels[Corner][0];
 				Corners[Corner].V = Texels[Corner][1];
 			}
+			// The ground drawn whole (XENO_GROUND, FGrounds): a floor polygon of a canvas from its own x and z.
+			const FGround* Ground = DumpPart != nullptr && !bSemi ? FindGround(*DumpPart, DumpNumber, Vram, Page, Clut) : nullptr;
+			if (Ground != nullptr && TexelsCutOut(Vram, Page, Clut, Texels, Count))
+			{
+				++GroundCutOut;
+				Ground = nullptr;
+			}
+			if (Ground != nullptr && IsReady(Ground->Picture))
+			{
+				for (std::size_t Corner = 0; Corner < static_cast<std::size_t>(Count); ++Corner)
+				{
+					const FGteVector& At = DumpPart->Part->Vertices[DumpPrimitive->Vertices[Corner]];
+					Corners[Corner].U = (static_cast<float>(At[static_cast<std::size_t>(Ground->AxisU)]) - Ground->X0) * Ground->Density / Ground->Width;
+					Corners[Corner].V = (static_cast<float>(At[static_cast<std::size_t>(Ground->AxisV)]) - Ground->Z0) * Ground->Density / Ground->Height;
+				}
+				FLook OnCanvas = Look;
+				OnCanvas.Clamp = {0.0f, 0.0f, 1.0f, 1.0f};
+				PushPrimitive(Into.Get(EBlend::Opaque, Ground->Picture), Corners, Count, OnCanvas);
+				++SceneryHd;
+				++GroundDrawn;
+				if (Report != nullptr)
+				{
+					Report->Who = WhoBefore;
+				}
+				return;
+			}
 			PushScenery(Into, Vram, Corners, Count, Look, true, Page, Clut, bSemi ? BlendOf(Page.Blend) : EBlend::Opaque);
 			if (Report != nullptr)
 			{
 				Report->Who = WhoBefore;
 			}
+			if (!GroundDump.Folder.empty() && DumpPart != nullptr && !bSemi)
+			{
+				NoteGroundPolygon(Vram, *DumpPart, *DumpPrimitive, DumpNumber, Count, Texels, Page, Clut);
+			}
+		}
+
+		/**
+		 * XENO_GROUND_DUMP=<folder> (07.12.2026, for the ground drawn whole: tools/ground_whole.py): a battle frame's opaque
+		 * model polygons from pages with the pack's pictures, a line each (the part's slot and bone, its vertices' hash, the
+		 * primitive's number, its corners in the part's own space, its texels, its page's key), and those pages' pictures
+		 * (<key>.rgba, side x side RGBA); written (over) once all its pages are loaded, at most every 120 frames.
+		 */
+		/** XENO_STAGE_TOUR (FSession::Step): the formation records to fight, the battle being fought, its frames. */
+		struct FTour
+		{
+			static constexpr int TourFrames = 900;
+			bool bOn = false;
+			std::vector<std::pair<std::string, std::vector<uint8>>> Records;
+			std::size_t Next = 0;
+			/** The show's step last seen (a new battle starts it again), the frames of this battle, the record chained next. */
+			long long LastStep = -1;
+			int Frames = 0;
+			bool bChained = false, bWon = false;
+			int Refusals = 0;
+			/** Frames since this battle's win was asked for. */
+			int SinceChain = 0;
+			/** The record being fought (-1: the battle the state leads to) and the one chained after it (-1: none). */
+			int Fighting = -1, Pending = -1;
+			/** Frames out of battle since the last one. */
+			int Outside = 0;
+
+			FTour()
+			{
+				const char* Path = std::getenv("XENO_STAGE_TOUR");
+				if (Path == nullptr || *Path == 0)
+				{
+					return;
+				}
+				std::ifstream File(Path);
+				std::string Stage, Where, Hex;
+				while (File >> Stage >> Where >> Hex)
+				{
+					std::vector<uint8> Record;
+					for (std::size_t At = 0; At + 1 < Hex.size(); At += 2)
+					{
+						Record.push_back(static_cast<uint8>(std::strtoul(Hex.substr(At, 2).c_str(), nullptr, 16)));
+					}
+					if (Record.size() == 0x20)
+					{
+						Records.emplace_back(Stage, std::move(Record));
+					}
+				}
+				bOn = !Records.empty();
+				std::fprintf(stderr, "tour: %zu records from %s\n", Records.size(), Path);
+			}
+		};
+		FTour Tour;
+
+		/** The tour's record K's stage has its dump. */
+		bool TourDumped(int K) const
+		{
+			std::error_code Error;
+			return K >= 0 && std::filesystem::exists(std::filesystem::path(GroundDump.Folder) / ("stage" + Tour.Records[static_cast<std::size_t>(K)].first) / "ground.jsonl", Error);
+		}
+
+		/** The tour's record K is not to be fought: its stage is dumped, or it was tried and marked (TourMark). */
+		bool TourSkips(std::size_t K) const
+		{
+			const std::filesystem::path Stage = std::filesystem::path(GroundDump.Folder) / ("stage" + Tour.Records[K].first);
+			std::error_code Error;
+			return std::filesystem::exists(Stage / "ground.jsonl", Error) || std::filesystem::exists(Stage / ("failed_" + std::to_string(K) + ".txt"), Error)
+				|| std::filesystem::exists(Stage / ("nodump_" + std::to_string(K) + ".txt"), Error);
+		}
+
+		/** Marks the tour's record K as tried: <its stage>/<Kind>_<K>.txt with Why. */
+		void TourMark(int K, const char* Kind, const std::string& Why)
+		{
+			if (K < 0)
+			{
+				return;
+			}
+			const std::filesystem::path Stage = std::filesystem::path(GroundDump.Folder) / ("stage" + Tour.Records[static_cast<std::size_t>(K)].first);
+			std::error_code Error;
+			std::filesystem::create_directories(Stage, Error);
+			if (std::FILE* File = std::fopen((Stage / (std::string(Kind) + "_" + std::to_string(K) + ".txt")).string().c_str(), "wb"))
+			{
+				std::fprintf(File, "%s\n", Why.c_str());
+				std::fclose(File);
+			}
+		}
+
+		/** The record a stop is put down to: the one fought while it has no dump; the one on its way only when the state's
+		 *  own battle led to it (after a record's battle with its dump, the stop may be either's: nobody is marked, the next
+		 *  run chains the one on its way straight from the state's battle, which tells - 07.12.2026, eight records were
+		 *  marked that had never been fought). */
+		void TourBlame(const char* Kind, const std::string& Why)
+		{
+			if (Tour.Fighting >= 0 && !TourDumped(Tour.Fighting))
+			{
+				TourMark(Tour.Fighting, Kind, Why);
+			}
+			else if (Tour.Fighting < 0)
+			{
+				TourMark(Tour.Pending, Kind, Why);
+			}
+		}
+
+		struct FGroundDump
+		{
+			/** The dump's subfolder (the tour's battle), empty for the folder itself. */
+			std::string Sub;
+			std::string Folder;
+			/** Every polygon seen in the process's battles, once (by its part's shape, slot, bone and number). */
+			std::map<std::string, std::string> Lines;
+			std::set<std::string> Pages;
+			/** The pages' files written in this process (folder and key). */
+			std::set<std::string> PagesWritten;
+			long long WrittenAt = -1000000;
+			/** Each polygon's page key as first seen, and the polygons whose page's pictures changed since (animated texels
+			 *  or palette): those are left out of the dump - a chart is a still picture. */
+			std::map<std::string, std::string> PageOf;
+			std::set<std::string> Unstable;
+			/** The field's scene the lines are of (SceneGeneration) and its map; -1 none. */
+			int FieldScene = -1, FieldMap = -1;
+			/** The writes of the lines since they were cleared. */
+			int Writes = 0;
+
+			void Clear()
+			{
+				Writes = 0;
+				Lines.clear();
+				Pages.clear();
+				PageOf.clear();
+				Unstable.clear();
+				WrittenAt = -1000000;
+			}
+
+			FGroundDump()
+			{
+				if (const char* Path = std::getenv("XENO_GROUND_DUMP"); Path != nullptr && *Path != 0)
+				{
+					Folder = Path;
+					std::error_code Error;
+					std::filesystem::create_directories(Folder, Error);
+				}
+			}
+		};
+		FGroundDump GroundDump;
+
+		/**
+		 * XENO_WORLD_DUMP=<folder> (08.12.2026, for the world map's ground drawn whole: tools/world_ground.py): once per
+		 * scene the world map is drawn in, everything its ground is drawn from, into <folder>/scene<NN>_<hash>/ (the hash:
+		 * the terrain's words, the used pages' texels and the two level-0 palettes, the rectangles the program animates
+		 * left out, so a scene entered at another phase of its animations, or another scene with the same ground, comes
+		 * to the same folder and is written once):
+		 *   terrain.bin   the vertex words, uint32 little-endian, [block][quadrant][row][column]: blocks row by row
+		 *                 (BlocksZ rows of BlocksX, block = z * BlocksX + x, z growing south), quadrants 0 north-west,
+		 *                 1 north-east, 2 south-west, 3 south-east, 9 x 9 words each (FWorldMapTerrain::VertexWord; a
+		 *                 cell's texture is its north-west corner's word, the ninth row and column only give heights);
+		 *   page<P>_index.bin    terrain page P's (TerrainPages[P]) 8-bit texel indices, 256 x 256 bytes, v rows of u;
+		 *   page<P>_bank<B>.rgba the page through bank B's level-0 palette (CLUT row 1B0h + 32 B) as the bridge shows it
+		 *                 now: BuildPage's picture, 1024 x 1024 RGBA (every pack picture read before it is written);
+		 *   fog_rows.bin  the 64 fog palettes' rows (1B0h-1EFh) as VRAM holds them, 64 x 256 uint16 (PS1 15-bit colours);
+		 *                 rows 0 and 32 are the two banks' plain palettes;
+		 *   vram.bin      the console's VRAM, 512 rows of 1024 uint16;
+		 *   anim_palettes.bin, anim_tiles.bin   the scene's sections 7 and 8 (the animations' images) as the disc has them;
+		 *   scene.json    the scene, how it was entered, the world's size, the fog colour, the animated rectangles with
+		 *                 their frames, and per page and bank its view key and the pack pictures laid into it; written last.
+		 */
+		struct FWorldDump
+		{
+			std::string Folder;
+			/** The scenes' folders written or found in this process. */
+			std::set<std::string> Done;
+			/** The entries met (entries.txt's lines), each written once. */
+			std::set<std::string> Entries;
+			/** The Worldmap program's drawing tables (the fog colour, the animations' rectangles), read at the first dump. */
+			std::optional<FWorldMapDrawingTables> Tables;
+
+			FWorldDump()
+			{
+				if (const char* Path = std::getenv("XENO_WORLD_DUMP"); Path != nullptr && *Path != 0)
+				{
+					Folder = Path;
+					std::error_code Error;
+					std::filesystem::create_directories(Folder, Error);
+				}
+			}
+		};
+		FWorldDump WorldDump;
+
+		/** The terrain's seven 8-bit texture pages by a vertex word's bits 8-10 (WorldMapDrawing.cpp, TerrainPages). */
+		static constexpr std::array<uint16, 8> WorldTerrainPages{0x88, 0x8A, 0x8C, 0x8E, 0x96, 0x98, 0x9A, 0x88};
+		/** The terrain's fog palettes' first row, the levels a bank (WorldMapDrawing.cpp, FirstFogRow, FogLevels). */
+		static constexpr int WorldFogRow = 0x1B0, WorldFogLevels = 32;
+
+		/** The Worldmap program's drawing tables (the fog colour, the animations' rectangles), read at the first use; null if unreadable. */
+		const FWorldMapDrawingTables* WorldTables()
+		{
+			if (!WorldDump.Tables && !bWorldTablesFailed)
+			{
+				auto Read = FWorldMapDrawingTables::Read(Disc->Image(), *Index, Identity->Release);
+				if (!Read)
+				{
+					std::fprintf(stderr, "world map: the drawing tables: %s\n", Read.Error().Message.c_str());
+					bWorldTablesFailed = true;
+					return nullptr;
+				}
+				WorldDump.Tables = std::move(*Read);
+			}
+			return WorldDump.Tables ? &*WorldDump.Tables : nullptr;
+		}
+		bool bWorldTablesFailed = false;
+
+		/** A world map scene's ground as FWorldDump names it: the hash, and (bWords) the vertex words; the pages used, the animations counted. */
+		struct FWorldGroundId
+		{
+			uint64 Hash = 0;
+			std::vector<uint32> Words;
+			std::vector<int> Pages;
+			std::size_t PaletteCount = 0, TileCount = 0;
+		};
+
+		/**
+		 * The ground's id of the world map's scene now (FWorldDump, tools/world_ground.py: the dump's folder and the charts'
+		 * folder are named by it): FNV-1a 64 over the world's size, every vertex word, the used terrain pages' texels and
+		 * the two banks' level-0 palettes, the rectangles the scene's animations write left out (so the animations' phase
+		 * does not change it).
+		 */
+		FWorldGroundId WorldGroundOf(const FWorldMapProgram& Map, const FWorldMapDrawingTables& Tables, bool bWords)
+		{
+			FWorldGroundId Ground;
+			const FWorldMapScene& Scene = Map.Runtime().Scene();
+			const FWorldMapTerrain& Terrain = Scene.Terrain;
+			const FVram& Vram = Map.Drawing().Vram();
+			// The animations the scene runs: as many of the program's rectangles as its sections count (StartAnimations).
+			const auto Counted = [](const std::vector<uint8>& Section, std::size_t Known) {
+				return Section.size() >= 4 ? std::min<std::size_t>(LittleEndian::ReadU32(Section, 0), Known) : std::size_t{0};
+			};
+			const std::size_t PaletteCount = Ground.PaletteCount = Counted(Scene.AnimatedTexturesA, Tables.PaletteAnimations.size());
+			const std::size_t TileCount = Ground.TileCount = Counted(Scene.AnimatedTexturesB, Tables.TileAnimations.size());
+			std::vector<FVramRect> Animated;
+			for (std::size_t Number = 0; Number < PaletteCount; ++Number)
+			{
+				Animated.push_back(Tables.PaletteAnimations[Number].Rect);
+			}
+			for (std::size_t Number = 0; Number < TileCount; ++Number)
+			{
+				Animated.push_back(Tables.TileAnimations[Number].Rect);
+			}
+			const auto InAnimated = [&Animated](int X, int Y) {
+				return std::any_of(Animated.begin(), Animated.end(),
+					[X, Y](const FVramRect& Rect) { return X >= Rect.X && X < Rect.X + Rect.Width && Y >= Rect.Y && Y < Rect.Y + Rect.Height; });
+			};
+			// The words, the pages the cells use, and the hash (FNV-1a, 64 bits) of all the ground is drawn from.
+			uint64 Hash = 14695981039346656037ull;
+			const auto Mix = [&Hash](uint64 Value, int Bytes) {
+				for (int Byte = 0; Byte < Bytes; ++Byte)
+				{
+					Hash = (Hash ^ (Value >> (Byte * 8) & 0xFF)) * 1099511628211ull;
+				}
+			};
+			const int Blocks = Terrain.BlockCount();
+			Mix(static_cast<uint64>(Terrain.BlocksX()), 4);
+			Mix(static_cast<uint64>(Terrain.BlocksZ()), 4);
+			std::vector<uint32>& Words = Ground.Words;
+			Words.reserve(bWords ? static_cast<std::size_t>(Blocks) * 4 * 81 : 0);
+			std::array<bool, 8> Used{};
+			for (int Block = 0; Block < Blocks; ++Block)
+			{
+				for (int Quadrant = 0; Quadrant < 4; ++Quadrant)
+				{
+					for (int Row = 0; Row < 9; ++Row)
+					{
+						for (int Column = 0; Column < 9; ++Column)
+						{
+							const uint32 Word = Terrain.VertexWord(Block, Quadrant, Column, Row);
+							if (bWords)
+							{
+								Words.push_back(Word);
+							}
+							Mix(Word, 4);
+							if (Row < 8 && Column < 8)
+							{
+								Used[Word >> 8 & 7] = true;
+							}
+						}
+					}
+				}
+			}
+			std::vector<int>& Pages = Ground.Pages;
+			for (int Number = 0; Number < 8; ++Number)
+			{
+				if (!Used[static_cast<std::size_t>(Number)])
+				{
+					continue;
+				}
+				Pages.push_back(Number);
+				const FTexturePage Page = FTexturePage::FromAttribute(WorldTerrainPages[static_cast<std::size_t>(Number)]);
+				Mix(static_cast<uint64>(Number), 1);
+				for (int V = 0; V < 256; ++V)
+				{
+					for (int Unit = 0; Unit < 128; ++Unit)
+					{
+						Mix(InAnimated(Page.X + Unit, Page.Y + V) ? 0 : Vram.At(Page.X + Unit, Page.Y + V), 2);
+					}
+				}
+			}
+			for (int Bank = 0; Bank < 2; ++Bank)
+			{
+				const int Row = WorldFogRow + Bank * WorldFogLevels;
+				for (int Color = 0; Color < 256; ++Color)
+				{
+					Mix(InAnimated(Color, Row) ? 0 : Vram.At(Color, Row), 2);
+				}
+			}
+			Ground.Hash = Hash;
+			return Ground;
+		}
+
+		/** XENO_WORLD_DUMP (FWorldDump): the world map's ground of the scene drawn now, once per scene; Owner builds the pages. */
+		void DumpWorldGround(const FSession& Owner, const FWorldMapProgram& Map)
+		{
+			const FWorldMapRuntime& Runtime = Map.Runtime();
+			const FWorldMapContext& Context = Runtime.Context();
+			const FWorldMapScene& Scene = Runtime.Scene();
+			const FWorldMapTerrain& Terrain = Scene.Terrain;
+			const FVram& Vram = Map.Drawing().Vram();
+			const FWorldMapDrawingTables* TablesRead = WorldTables();
+			if (TablesRead == nullptr)
+			{
+				WorldDump.Folder.clear();
+				return;
+			}
+			const FWorldMapDrawingTables& Tables = *TablesRead;
+			const FWorldGroundId Ground = WorldGroundOf(Map, Tables, true);
+			const uint64 Hash = Ground.Hash;
+			const std::vector<uint32>& Words = Ground.Words;
+			const std::vector<int>& Pages = Ground.Pages;
+			const std::size_t PaletteCount = Ground.PaletteCount, TileCount = Ground.TileCount;
+			char Name[64];
+			std::snprintf(Name, sizeof(Name), "scene%02d_%016llx", static_cast<int>(Context.SceneNumber), static_cast<unsigned long long>(Hash));
+			const std::filesystem::path Folder = std::filesystem::path(WorldDump.Folder) / Name;
+			// Every entry the process meets (the story, the scene, the arrival) and the folder its ground went to, a line once.
+			char Entry[160];
+			std::snprintf(Entry, sizeof(Entry), "story %d scene %d entrance %d cutscene %d -> %s", static_cast<int>(Session->Game().SavedEventVariable(0)),
+				static_cast<int>(Context.SceneNumber), static_cast<int>(Context.Entrance), Runtime.IsCutscene() ? 1 : 0, Name);
+			if (WorldDump.Entries.insert(Entry).second)
+			{
+				if (std::FILE* Out = std::fopen((std::filesystem::path(WorldDump.Folder) / "entries.txt").string().c_str(), "ab"))
+				{
+					std::fprintf(Out, "%s\n", Entry);
+					std::fclose(Out);
+				}
+			}
+			if (!WorldDump.Done.insert(Name).second)
+			{
+				return;
+			}
+			std::error_code Error;
+			if (std::filesystem::exists(Folder / "scene.json", Error))
+			{
+				std::fprintf(stderr, "world dump: %s already written\n", Name);
+				return;
+			}
+			std::filesystem::create_directories(Folder, Error);
+			const auto Write = [&Folder](const std::string& File, const void* Data, std::size_t Bytes) {
+				if (std::FILE* Out = std::fopen((Folder / File).string().c_str(), "wb"))
+				{
+					std::fwrite(Data, 1, Bytes, Out);
+					std::fclose(Out);
+				}
+			};
+			Write("terrain.bin", Words.data(), Words.size() * sizeof(uint32));
+			std::vector<uint16> Rows(static_cast<std::size_t>(2 * WorldFogLevels) * 256);
+			for (int Row = 0; Row < 2 * WorldFogLevels; ++Row)
+			{
+				for (int Color = 0; Color < 256; ++Color)
+				{
+					Rows[static_cast<std::size_t>(Row) * 256 + static_cast<std::size_t>(Color)] = Vram.At(Color, WorldFogRow + Row);
+				}
+			}
+			Write("fog_rows.bin", Rows.data(), Rows.size() * sizeof(uint16));
+			std::vector<uint16> Console(static_cast<std::size_t>(FVram::Width) * FVram::Height);
+			for (int Y = 0; Y < FVram::Height; ++Y)
+			{
+				for (int X = 0; X < FVram::Width; ++X)
+				{
+					Console[static_cast<std::size_t>(Y) * FVram::Width + static_cast<std::size_t>(X)] = Vram.At(X, Y);
+				}
+			}
+			Write("vram.bin", Console.data(), Console.size() * sizeof(uint16));
+			Write("anim_palettes.bin", Scene.AnimatedTexturesA.data(), Scene.AnimatedTexturesA.size());
+			Write("anim_tiles.bin", Scene.AnimatedTexturesB.data(), Scene.AnimatedTexturesB.size());
+			const auto Quoted = [](const std::string& Text) {
+				std::string Out = "\"";
+				for (const char Letter : Text)
+				{
+					Out += Letter == '"' || Letter == '\\' ? std::string("\\") + Letter : std::string(1, Letter);
+				}
+				return Out + "\"";
+			};
+			const auto RectJson = [](const FWorldMapTextureAnimation& Animation) {
+				std::string Out = "{\"x\": " + std::to_string(Animation.Rect.X) + ", \"y\": " + std::to_string(Animation.Rect.Y) + ", \"width\": "
+					+ std::to_string(Animation.Rect.Width) + ", \"height\": " + std::to_string(Animation.Rect.Height) + ", \"frames\": [";
+				for (std::size_t Frame = 0; Frame < Animation.Frames.size(); ++Frame)
+				{
+					Out += std::string(Frame != 0 ? ", [" : "[") + std::to_string(Animation.Frames[Frame].Image) + ", " + std::to_string(Animation.Frames[Frame].Passes) + "]";
+				}
+				return Out + "]}";
+			};
+			std::string Json = "{\n";
+			Json += "  \"scene\": " + std::to_string(Context.SceneNumber) + ",\n";
+			Json += "  \"group_header\": " + std::to_string(Scene.GroupHeader) + ",\n";
+			Json += "  \"entered\": {\"story\": " + std::to_string(Session->Game().SavedEventVariable(0)) + ", \"entrance\": " + std::to_string(Context.Entrance)
+				+ ", \"location\": " + std::to_string(Context.Location) + ", \"travel_mode\": " + std::to_string(Context.TravelMode) + ", \"cutscene\": "
+				+ (Runtime.IsCutscene() ? "true" : "false") + ", \"start\": [" + std::to_string(Context.Start.X >> 12) + ", " + std::to_string(Context.Start.Y >> 12)
+				+ ", " + std::to_string(Context.Start.Z >> 12) + "], \"frames_after\": " + std::to_string(FramesAfter) + "},\n";
+			Json += "  \"hash\": \"" + std::string(Name).substr(8) + "\",\n";
+			Json += "  \"blocks_x\": " + std::to_string(Terrain.BlocksX()) + ",\n  \"blocks_z\": " + std::to_string(Terrain.BlocksZ()) + ",\n";
+			Json += "  \"fog_color\": [" + std::to_string(Tables.FogColor[0]) + ", " + std::to_string(Tables.FogColor[1]) + ", " + std::to_string(Tables.FogColor[2]) + "],\n";
+			Json += "  \"fog_row\": " + std::to_string(WorldFogRow) + ",\n  \"fog_levels\": " + std::to_string(WorldFogLevels) + ",\n";
+			Json += "  \"palette_animations\": [";
+			for (std::size_t Number = 0; Number < PaletteCount; ++Number)
+			{
+				Json += (Number != 0 ? ", " : "") + RectJson(Tables.PaletteAnimations[Number]);
+			}
+			Json += "],\n  \"tile_animations\": [";
+			for (std::size_t Number = 0; Number < TileCount; ++Number)
+			{
+				Json += (Number != 0 ? ", " : "") + RectJson(Tables.TileAnimations[Number]);
+			}
+			Json += "],\n  \"pages\": [";
+			int PictureParts = 0;
+			for (std::size_t At = 0; At < Pages.size(); ++At)
+			{
+				const int Number = Pages[At];
+				const uint16 Attribute = WorldTerrainPages[static_cast<std::size_t>(Number)];
+				const FTexturePage Page = FTexturePage::FromAttribute(Attribute);
+				std::vector<uint8> Indices(256 * 256);
+				for (int V = 0; V < 256; ++V)
+				{
+					for (int U = 0; U < 256; ++U)
+					{
+						Indices[static_cast<std::size_t>(V) * 256 + static_cast<std::size_t>(U)] = static_cast<uint8>(Vram.At(Page.X + (U >> 1), Page.Y + V) >> ((U & 1) * 8) & 0xFF);
+					}
+				}
+				Write("page" + std::to_string(Number) + "_index.bin", Indices.data(), Indices.size());
+				Json += std::string(At != 0 ? ",\n    " : "\n    ") + "{\"page\": " + std::to_string(Number) + ", \"attribute\": " + std::to_string(Attribute)
+					+ ", \"x\": " + std::to_string(Page.X) + ", \"y\": " + std::to_string(Page.Y) + ", \"banks\": [";
+				for (int Bank = 0; Bank < 2; ++Bank)
+				{
+					// As PushScenery names and builds it: the page through the bank's level-0 CLUT, the pictures laid in now.
+					const FClutPosition Clut = FClutPosition::FromAttribute(static_cast<uint16>((WorldFogRow + Bank * WorldFogLevels) << 6));
+					const uint32 View = PackTextureView(Page, Clut);
+					const uint32 State = PageState(Vram, View);
+					char Key[32];
+					std::snprintf(Key, sizeof(Key), "page:%08x-%08x", View, State);
+					const FPageJob Job = Owner.PageJob(Key);
+					int Side = 0;
+					const std::vector<uint8_t> Rgba = FSession::BuildPage(Job, Reader, Side);
+					const std::string File = "page" + std::to_string(Number) + "_bank" + std::to_string(Bank) + ".rgba";
+					Write(File, Rgba.data(), Rgba.size());
+					PictureParts += static_cast<int>(Job.Parts.size());
+					Json += std::string(Bank != 0 ? ", " : "") + "{\"bank\": " + std::to_string(Bank) + ", \"clut_row\": " + std::to_string(Clut.Y) + ", \"key\": \"" + Key
+						+ "\", \"pictures\": " + (State != 0 ? "true" : "false") + ", \"file\": \"" + File + "\", \"side\": " + std::to_string(Side) + ", \"per\": "
+						+ std::to_string(Job.Per) + ", \"parts\": [";
+					for (std::size_t Part = 0; Part < Job.Parts.size(); ++Part)
+					{
+						const FPageJob::FPart& Laid = Job.Parts[Part];
+						Json += std::string(Part != 0 ? ", " : "") + "{\"path\": " + Quoted(Laid.Path) + ", \"u\": " + std::to_string(Laid.U) + ", \"v\": "
+							+ std::to_string(Laid.V) + ", \"width\": " + std::to_string(Laid.Width) + ", \"height\": " + std::to_string(Laid.Height) + ", \"from_u\": "
+							+ std::to_string(Laid.FromU) + ", \"from_v\": " + std::to_string(Laid.FromV) + ", \"units_wide\": " + std::to_string(Laid.UploadUnitsWide)
+							+ ", \"units_high\": " + std::to_string(Laid.UploadUnitsHigh) + "}";
+					}
+					// Every upload under the page, with or without a picture: its texels' and palettes' CRCs (Beetle's
+					// names), where it lies, and the picture the bridge found for it (0 none), for a search under other
+					// palettes (tools/world_ground.py variants).
+					Json += "], \"uploads\": [";
+					bool bFirstUpload = true;
+					const FCallerScope Caller(PictureCaller, SceneryCaller);
+					for (const FBeetleTexturePart& Part : BeetleTextureParts(Vram, WholePage(View)))
+					{
+						char Line[320];
+						std::snprintf(Line, sizeof(Line),
+							"%s{\"upload\": \"%08x\", \"palette\": \"%08x\", \"reduced\": \"%08x\", \"u\": %d, \"v\": %d, \"width\": %d, \"height\": %d, "
+							"\"from_u\": %d, \"from_v\": %d, \"units_wide\": %d, \"units_high\": %d, \"found\": \"%016llx\"}",
+							bFirstUpload ? "" : ", ", Part.Upload, Part.Palette, Part.ReducedPalette, Part.U, Part.V, Part.Width, Part.Height, Part.FromU, Part.FromV,
+							Part.UploadUnitsWide, Part.UploadUnitsHigh, static_cast<unsigned long long>(PictureName(Vram, View, Part)));
+						Json += Line;
+						bFirstUpload = false;
+					}
+					Json += "]}";
+				}
+				Json += "]}";
+			}
+			Json += "\n  ],\n  \"reader\": " + std::string(Reader ? "true" : "false") + "\n}\n";
+			Write("scene.json", Json.data(), Json.size());
+			std::fprintf(stderr, "world dump: %s: %d x %d blocks, %zu pages, %d pack pictures laid in, %zu palette and %zu tile animations\n", Name,
+				Terrain.BlocksX(), Terrain.BlocksZ(), Pages.size(), PictureParts, PaletteCount, TileCount);
+			std::fflush(stderr);
+		}
+
+		/**
+		 * XENO_GROUND=<folder> (07.12.2026): floors drawn whole (tools/ground_whole.py: <folder>/index.txt and its
+		 * pictures). A model part known by its vertices' hash, slot and bone; the listed polygons of it drawn from the
+		 * canvas at their corners' x and z (the part's own space) instead of their tiles: no seams between the tiles.
+		 */
+		struct FGround
+		{
+			std::string Picture;
+			/** The axes of the part's space laid on the picture's u and v (tools/ground_whole.py's chart's plane). */
+			int AxisU = 0, AxisV = 2;
+			float X0 = 0.0f, Z0 = 0.0f, Density = 1.0f, Width = 1.0f, Height = 1.0f;
+		};
+
+		/** A part's charts, and which chart each of its polygons (by number) is drawn from. */
+		struct FGroundPart
+		{
+			std::vector<FGround> Charts;
+			std::unordered_map<int, int> ChartOf;
+			/** A polygon's page (its view << 32 | its pictures' state) as the chart was built from; none: not checked. A
+			 *  polygon whose page is in another state now (another palette, a texture the event swapped) is drawn from its
+			 *  tiles as before. */
+			std::unordered_map<int, uint64> PageOf;
+		};
+
+		struct FGrounds
+		{
+			/** A part's charts as built from each state of its pages met (a field map by day and by night: two); a part
+			 *  without pages kept (a battle stage's, built before 07.12.2026 evening) has the one. */
+			std::map<std::tuple<uint64, int, int>, std::vector<FGroundPart>> Parts;
+
+			FGrounds()
+			{
+				const char* Folder = std::getenv("XENO_GROUND");
+				if (Folder == nullptr || *Folder == 0)
+				{
+					return;
+				}
+				Load(Folder);
+			}
+
+			/** The charts of XENO_GROUND's folders, or of the pack's own (FSession::SetPack: "<pack zip>/xhd_ground/battle;...field"). */
+			void Load(const char* Folder)
+			{
+				// Several folders separated by ';' (08.12.2026: ground/ and ground_field/ side by side), each read as one was:
+				// its own index and each of its subfolders' (a stage or a map each), in that order; a part an earlier folder
+				// gave is not taken again (the same model part serves several stages and maps) unless its pages were in
+				// another state.
+				std::vector<std::filesystem::path> Folders;
+				std::error_code Error;
+				std::istringstream Roots(Folder);
+				for (std::string Root; std::getline(Roots, Root, ';');)
+				{
+					if (Root.empty())
+					{
+						continue;
+					}
+					const std::size_t First = Folders.size();
+					Folders.emplace_back(Root);
+					// A folder of the release's one zip (xeno_pack_zip.h's own folders), else one on the disk.
+					if (std::vector<std::string> Inside; PackZipSubFolders(Root, Inside))
+					{
+						for (const std::string& Name : Inside)
+						{
+							Folders.emplace_back(Root + "/" + Name);
+						}
+					}
+					else
+					{
+						for (const auto& Entry : std::filesystem::directory_iterator(Root, Error))
+						{
+							if (Entry.is_directory(Error))
+							{
+								Folders.push_back(Entry.path());
+							}
+						}
+					}
+					std::sort(Folders.begin() + static_cast<std::ptrdiff_t>(First) + 1, Folders.end());
+				}
+				int Charts = 0;
+				for (const std::filesystem::path& Each : Folders)
+				{
+					std::string Text;
+					ReadPackText((Each / "index.txt").generic_string(), Text);
+					std::istringstream Index(Text);
+					std::string Line;
+					std::map<std::tuple<uint64, int, int>, FGroundPart> Here;
+					while (std::getline(Index, Line))
+					{
+						if (Line.empty() || Line[0] == '#')
+						{
+							continue;
+						}
+						std::istringstream Fields(Line);
+						std::string Shape, Name, Numbers, Pages, Which;
+						int Slot = 0, Bone = 0;
+						FGround Ground;
+						if (Fields >> Shape >> Slot >> Bone >> Name >> Ground.AxisU >> Ground.AxisV >> Ground.X0 >> Ground.Z0 >> Ground.Density >> Ground.Width >> Ground.Height >> Numbers
+							&& Ground.AxisU >= 0 && Ground.AxisU < 3 && Ground.AxisV >= 0 && Ground.AxisV < 3)
+						{
+							const auto Key = std::make_tuple(std::strtoull(Shape.c_str(), nullptr, 16), Slot, Bone);
+							Ground.Picture = (Each / Name).generic_string();
+							FGroundPart& Part = Here[Key];
+							// Two more fields (a field map's charts): the pages' keys "view-state,...", and each number's page among them.
+							std::vector<uint64> Keys;
+							std::vector<int> KeyOf;
+							if (Fields >> Pages >> Which)
+							{
+								std::istringstream PageList(Pages), WhichList(Which);
+								for (std::string Each; std::getline(PageList, Each, ',');)
+								{
+									const std::size_t Dash = Each.find('-');
+									Keys.push_back(Dash == std::string::npos ? 0 : (std::strtoull(Each.substr(0, Dash).c_str(), nullptr, 16) << 32) | std::strtoull(Each.substr(Dash + 1).c_str(), nullptr, 16));
+								}
+								for (std::string Each; std::getline(WhichList, Each, ',');)
+								{
+									KeyOf.push_back(std::atoi(Each.c_str()));
+								}
+							}
+							std::istringstream List(Numbers);
+							std::size_t Place = 0;
+							for (std::string Number; std::getline(List, Number, ','); ++Place)
+							{
+								Part.ChartOf[std::atoi(Number.c_str())] = static_cast<int>(Part.Charts.size());
+								if (Place < KeyOf.size() && KeyOf[Place] >= 0 && static_cast<std::size_t>(KeyOf[Place]) < Keys.size())
+								{
+									Part.PageOf[std::atoi(Number.c_str())] = Keys[static_cast<std::size_t>(KeyOf[Place])];
+								}
+							}
+							Part.Charts.push_back(std::move(Ground));
+						}
+					}
+					for (auto& [Key, Part] : Here)
+					{
+						std::vector<FGroundPart>& Variants = Parts[Key];
+						if (!Variants.empty() && (Part.PageOf.empty() || std::any_of(Variants.begin(), Variants.end(), [&Part](const FGroundPart& Other) { return Other.PageOf.empty() || Other.PageOf == Part.PageOf; })))
+						{
+							continue;
+						}
+						Charts += static_cast<int>(Part.Charts.size());
+						Variants.push_back(std::move(Part));
+					}
+				}
+				std::fprintf(stderr, "ground: %d charts of %zu parts from %s\n", Charts, Parts.size(), Folder);
+			}
+		};
+		FGrounds Grounds;
+		/** The field's and the battle stage's polygons the last BuildWorld drew from charts. */
+		int GroundDrawn = 0;
+		/** Each model part's vertices' hash, by the part (a battle's, forgotten as the next one begins). */
+		std::unordered_map<const void*, uint64> PartShapes;
+
+		/**
+		 * Whether a polygon is a cut-out (leaves, fences, grates; 08.12.2026): its own texels - the rectangle its corners'
+		 * texels span in its page, first to last, as the game shows them through its CLUT - hold a transparent texel (0).
+		 * Such a polygon is never drawn from a chart nor written to the ground's dump: a chart is opaque, its holes would
+		 * show black. Kept per page view, its pictures' state and the rectangle (CutOuts; cleared at 64k answers).
+		 */
+		bool TexelsCutOut(const FVram& Vram, const FTexturePage& Page, const FClutPosition& Clut, const std::array<std::array<float, 2>, 4>& Texels, int Count)
+		{
+			// XENO_GROUND_CUTOUT=0 (for measurements): the rule off, every charted polygon from its chart as before.
+			static const bool bOff = std::getenv("XENO_GROUND_CUTOUT") != nullptr && std::string(std::getenv("XENO_GROUND_CUTOUT")) == "0";
+			if (bOff || Page.Y >= FVram::Height)
+			{
+				return false;
+			}
+			int U0 = 255, V0 = 255, U1 = 0, V1 = 0;
+			for (int Corner = 0; Corner < Count; ++Corner)
+			{
+				const std::array<float, 2>& Texel = Texels[static_cast<std::size_t>(Corner)];
+				U0 = std::min(U0, std::clamp(static_cast<int>(std::floor(Texel[0])), 0, 255));
+				V0 = std::min(V0, std::clamp(static_cast<int>(std::floor(Texel[1])), 0, 255));
+				U1 = std::max(U1, std::clamp(static_cast<int>(std::floor(Texel[0])), 0, 255));
+				V1 = std::max(V1, std::clamp(static_cast<int>(std::floor(Texel[1])), 0, 255));
+			}
+			const uint32 View = PackTextureView(Page, Clut);
+			const uint64 Key = (static_cast<uint64>(View) * 0x9E3779B97F4A7C15ull ^ static_cast<uint64>(PageState(Vram, View)) << 32)
+				^ static_cast<uint64>(U0 | V0 << 8 | U1 << 16 | static_cast<uint32>(V1) << 24);
+			if (const auto Found = CutOuts.find(Key); Found != CutOuts.end())
+			{
+				return Found->second;
+			}
+			bool bHole = false;
+			for (int V = V0; !bHole && V <= V1; ++V)
+			{
+				for (int U = U0; !bHole && U <= U1; ++U)
+				{
+					uint16 Texel = 0;
+					if (Page.Depth == ETextureDepth::Indexed4)
+					{
+						const uint16 Word = Vram.TexelAt(Page.X + (U >> 2), Page.Y + V);
+						Texel = Vram.TexelAt(Clut.X + (Word >> ((U & 3) * 4) & 15), Clut.Y);
+					}
+					else if (Page.Depth == ETextureDepth::Indexed8)
+					{
+						const uint16 Word = Vram.TexelAt(Page.X + (U >> 1), Page.Y + V);
+						Texel = Vram.TexelAt(Clut.X + (Word >> ((U & 1) * 8) & 255), Clut.Y);
+					}
+					else
+					{
+						Texel = Vram.TexelAt(Page.X + U, Page.Y + V);
+					}
+					bHole = Texel == 0;
+				}
+			}
+			if (CutOuts.size() > 65536)
+			{
+				CutOuts.clear();
+			}
+			CutOuts.emplace(Key, bHole);
+			return bHole;
+		}
+		std::unordered_map<uint64, bool> CutOuts;
+		/** The last BuildWorld's polygons that had a chart but were drawn today's way as cut-outs (TexelsCutOut). */
+		int GroundCutOut = 0;
+
+		/** The chart a part's polygon is drawn from, if any, its page being as the chart was built from. */
+		const FGround* FindGroundOf(uint64 Shape, int Slot, int Bone, int Number, const FVram& Vram, const FTexturePage& Page, const FClutPosition& Clut)
+		{
+			const auto Found = Grounds.Parts.find(std::make_tuple(Shape, Slot, Bone));
+			if (Found == Grounds.Parts.end())
+			{
+				return nullptr;
+			}
+			uint64 Now = 0;
+			bool bNowKnown = false;
+			for (const FGroundPart& Variant : Found->second)
+			{
+				const auto Chart = Variant.ChartOf.find(Number);
+				if (Chart == Variant.ChartOf.end())
+				{
+					continue;
+				}
+				if (const auto Built = Variant.PageOf.find(Number); Built != Variant.PageOf.end())
+				{
+					if (!bNowKnown)
+					{
+						const uint32 PageView = PackTextureView(Page, Clut);
+						Now = Page.Y >= FVram::Height ? 0 : (static_cast<uint64>(PageView) << 32) | static_cast<uint64>(PageState(Vram, PageView));
+						bNowKnown = true;
+					}
+					if (Built->second != Now)
+					{
+						continue;
+					}
+				}
+				return &Variant.Charts[static_cast<std::size_t>(Chart->second)];
+			}
+			return nullptr;
+		}
+
+		const FGround* FindGround(const FBattleDrawnPart& Part, int Number, const FVram& Vram, const FTexturePage& Page, const FClutPosition& Clut)
+		{
+			if (Grounds.Parts.empty() || !Options.bHd || Pack.empty())
+			{
+				return nullptr;
+			}
+			auto [At, bNew] = PartShapes.try_emplace(Part.Part, 0);
+			if (bNew)
+			{
+				At->second = Fnv64(Part.Part->Vertices.data(), Part.Part->Vertices.size() * sizeof(FGteVector));
+			}
+			return FindGroundOf(At->second, static_cast<int>(Part.Slot), static_cast<int>(Part.Bone), Number, Vram, Page, Clut);
+		}
+
+		/** The field's key of a model part (07.12.2026): its vertices and each primitive's kind, corners and texels (two parts
+		 *  of one shape with other textures are two keys); the charts' slot of a field part is FieldGroundSlot. */
+		static constexpr int FieldGroundSlot = -1;
+		std::unordered_map<const void*, uint64> FieldShapes;
+		int FieldShapesScene = -1;
+
+		uint64 FieldShape(const FMdlPart& Part)
+		{
+			if (FieldShapesScene != SceneGeneration)
+			{
+				FieldShapesScene = SceneGeneration;
+				FieldShapes.clear();
+			}
+			auto [At, bNew] = FieldShapes.try_emplace(&Part, 0);
+			if (bNew)
+			{
+				uint64 Hash = Fnv64(Part.Vertices.data(), Part.Vertices.size() * sizeof(FGteVector));
+				for (const FMdlPrimitive& Primitive : Part.Primitives)
+				{
+					const uint8 Kind = static_cast<uint8>(Primitive.Type);
+					Hash = Fnv64(&Kind, 1, Hash);
+					Hash = Fnv64(Primitive.Vertices.data(), sizeof(Primitive.Vertices), Hash);
+					for (const FMdlUv& Uv : Primitive.Uvs)
+					{
+						const uint8 Pair[2] = {Uv.U, Uv.V};
+						Hash = Fnv64(Pair, 2, Hash);
+					}
+				}
+				At->second = Hash;
+			}
+			return At->second;
+		}
+
+		/**
+		 * A polygon for the dump (XENO_GROUND_DUMP), once by its part's shape, slot, bone and its number; seen again with
+		 * its page's pictures in another state, it is unstable and left out of the dump from then on.
+		 */
+		void NoteGround(const FVram& Vram, const FMdlPart& Part, const FMdlPrimitive& Primitive, uint64 Shape, int Slot, int Bone, int Number, int Count,
+			const std::array<std::array<float, 2>, 4>& Texels, const FTexturePage& Page, const FClutPosition& Clut)
+		{
+			const uint32 PageView = PackTextureView(Page, Clut);
+			if (Pack.empty() || Page.Y >= FVram::Height || PageState(Vram, PageView) == 0)
+			{
+				return;
+			}
+			// A cut-out (TexelsCutOut: a transparent texel among its own) is never drawn from a chart: not dumped.
+			if (TexelsCutOut(Vram, Page, Clut, Texels, Count))
+			{
+				return;
+			}
+			char Key[32];
+			std::snprintf(Key, sizeof(Key), "page:%08x-%08x", PageView, PageState(Vram, PageView));
+			char Text[256];
+			std::snprintf(Text, sizeof(Text), "%016llx-%d-%d-%d", static_cast<unsigned long long>(Shape), Slot, Bone, Number);
+			if (const auto Seen = GroundDump.PageOf.find(Text); Seen != GroundDump.PageOf.end())
+			{
+				if (Seen->second != Key)
+				{
+					GroundDump.Unstable.insert(Text);
+				}
+				return;
+			}
+			const std::string Polygon = Text;
+			GroundDump.PageOf.emplace(Polygon, Key);
+			std::string Line;
+			std::snprintf(Text, sizeof(Text), "{\"slot\":%d,\"bone\":%d,\"shape\":\"%016llx\",\"number\":%d,\"page\":\"%s\",\"depth\":%d,\"corners\":[", Slot, Bone,
+				static_cast<unsigned long long>(Shape), Number, Key, static_cast<int>(Page.Depth));
+			Line += Text;
+			for (int Corner = 0; Corner < Count; ++Corner)
+			{
+				const FGteVector& At = Part.Vertices[Primitive.Vertices[static_cast<std::size_t>(Corner)]];
+				std::snprintf(Text, sizeof(Text), "%s[%d,%d,%d,%g,%g]", Corner == 0 ? "" : ",", At[0], At[1], At[2], Texels[static_cast<std::size_t>(Corner)][0],
+					Texels[static_cast<std::size_t>(Corner)][1]);
+				Line += Text;
+			}
+			Line += "]}";
+			GroundDump.Lines.emplace(Polygon, std::move(Line));
+			GroundDump.Pages.insert(Key);
+		}
+
+		void NoteGroundPolygon(const FVram& Vram, const FBattleDrawnPart& Part, const FMdlPrimitive& Primitive, int Number, int Count,
+			const std::array<std::array<float, 2>, 4>& Texels, const FTexturePage& Page, const FClutPosition& Clut)
+		{
+			NoteGround(Vram, *Part.Part, Primitive, Fnv64(Part.Part->Vertices.data(), Part.Part->Vertices.size() * sizeof(FGteVector)), static_cast<int>(Part.Slot),
+				static_cast<int>(Part.Bone), Number, Count, Texels, Page, Clut);
 		}
 
 		/**
@@ -4698,6 +6253,343 @@ namespace Xeno
 		/** The last BuildWorld's scenery pieces whose texels the program animates, and of them those drawn from a picture of the pack. */
 		int MapAnimatedPieces = 0, MapAnimatedHd = 0;
 
+		/**
+		 * XENO_WORLD_GROUND=<folder> (08.12.2026): the world map's terrain drawn from its ground's charts (tools/world_ground.py;
+		 * its docstring's format: <folder>/<ground>/index.txt, a line per block "<row> <column> <picture> <mask> <key>",
+		 * pictures under <folder>, a .bc7 beside a .png taken first). The ground is found at a scene's entry by its id
+		 * (WorldGroundOf, as the dump named it). A terrain triangle's cell is found from its corners: the frame's view-space
+		 * corners turned back through the frame's camera to the drawing's space (whose origin is the camera's target: a
+		 * place's whole units less the target's), so world x = target x + x, world z (growing south) = target z - z. The
+		 * cell's word must then give exactly the triangle's own page, palette bank and each corner's texels (CellTexels by
+		 * the corner's place in the cell, the mirror bits with them); a triangle that does not, a dynamic cell (the block's
+		 * mask: animated texels, cycling colours), a block without a chart and a chart still loading go today's way.
+		 * Fog: the triangle's level (its CLUT row less 1B0h, 32 a bank) as the palettes mix it (MakeWorldMapFogPalettes:
+		 * kept 1 - level / 32 of the colour, the rest the fog colour of the program's tables), given to the display in the
+		 * vertex's C3: rgb the fog colour, w -(2 + level) (FLook::Area, -1 everywhere else on the 3D layer); main.gd mixes.
+		 */
+		struct FWorldCharts
+		{
+			std::string Root;
+			/** The scene the charts are of (its data, its number, the program's run) and its ground ("" none). */
+			const void* SceneData = nullptr;
+			int SceneNumber = -1, Run = -1;
+			std::string Ground;
+			int BlocksX = 0, BlocksZ = 0;
+			/** A block's chart (empty: none, every cell dynamic) and its dynamic cells, a row's bits each (bit c = column c). */
+			struct FBlock
+			{
+				std::string Picture;
+				std::array<uint16, 16> Mask{};
+			};
+			std::vector<FBlock> Blocks;
+			std::array<float, 3> Fog{};
+			/** The frame drawn: its camera turned back (view to the drawing's space), its target, and the terrain. */
+			std::array<std::array<double, 3>, 3> Back{};
+			std::array<double, 3> Shift{};
+			int TargetX = 0, TargetZ = 0;
+			const FWorldMapTerrain* Terrain = nullptr;
+			/** The last BuildWorld's triangles (FFrameInfo::WorldChart*); of the dynamic ones, those drawn from VRAM smooth, and
+			 *  of those the flat water cells drawn with a moving neighbour's tile. */
+			int Drawn = 0, Dynamic = 0, Failed = 0, Waiting = 0, Smooth = 0, Borrowed = 0;
+			/** Whether a tile (a word's page, bank, column and row) is one texel index throughout, by the scene's VRAM. */
+			std::unordered_map<uint32, bool> Flat;
+
+			FWorldCharts()
+			{
+				if (const char* Folder = std::getenv("XENO_WORLD_GROUND"); Folder != nullptr && *Folder != 0 && std::string(Folder) != "off")
+				{
+					Root = std::filesystem::path(Folder).generic_string();
+				}
+			}
+		};
+		FWorldCharts WorldCharts;
+
+		/** A cell's corners' texels (north-west, north-east, south-west, south-east) by its word, u | v << 8 (WorldMapDrawing.cpp, CellTexels). */
+		static std::array<uint16, 4> WorldCellTexels(uint32 Word)
+		{
+			const uint16 Base = static_cast<uint16>((Word >> 12 & 0xF0) | (Word >> 8 & 0xF000));
+			constexpr uint16 Right = 0xF;
+			constexpr uint16 Down = 0xF00;
+			switch (Word >> 13 & 3)
+			{
+			case 0:
+				return {Base, static_cast<uint16>(Base + Right), static_cast<uint16>(Base + Down), static_cast<uint16>(Base + Right + Down)};
+			case 1:
+				return {static_cast<uint16>(Base + Right), Base, static_cast<uint16>(Base + Right + Down), static_cast<uint16>(Base + Down)};
+			case 2:
+				return {static_cast<uint16>(Base + Down), static_cast<uint16>(Base + Right + Down), Base, static_cast<uint16>(Base + Right)};
+			default:
+				return {static_cast<uint16>(Base + Right + Down), static_cast<uint16>(Base + Down), static_cast<uint16>(Base + Right), Base};
+			}
+		}
+
+		/** Whether a cell's tile (its word's page, column and row) is one 8-bit texel index throughout, in the scene's VRAM. */
+		bool WorldTileFlat(const FVram& Vram, uint32 Word)
+		{
+			const uint32 Key = Word & 0xFF0700;
+			const auto Found = WorldCharts.Flat.find(Key);
+			if (Found != WorldCharts.Flat.end())
+			{
+				return Found->second;
+			}
+			const FTexturePage Page = FTexturePage::FromAttribute(WorldTerrainPages[Word >> 8 & 7]);
+			const int U0 = static_cast<int>(Word >> 16 & 15) * 16, V0 = static_cast<int>(Word >> 20 & 15) * 16;
+			const uint16 First = Vram.At(Page.X + U0 / 2, Page.Y + V0);
+			bool bFlat = (First & 0xFF) == (First >> 8);
+			for (int V = 0; bFlat && V < 16; ++V)
+			{
+				for (int Unit = 0; bFlat && Unit < 8; ++Unit)
+				{
+					bFlat = Vram.At(Page.X + U0 / 2 + Unit, Page.Y + V0 + V) == First;
+				}
+			}
+			return WorldCharts.Flat.emplace(Key, bFlat).first->second;
+		}
+
+		/** XENO_WORLD_GROUND (FWorldCharts): before a world map frame is drawn, its scene's charts (read at a new scene) and its camera. */
+		void FollowWorldCharts(const FWorldMapProgram& Map, const FWorldMapFrame& Frame)
+		{
+			FWorldCharts& Charts = WorldCharts;
+			const FWorldMapScene& Scene = Map.Runtime().Scene();
+			const int Number = Map.Runtime().Context().SceneNumber;
+			if (&Scene != Charts.SceneData || Number != Charts.SceneNumber || MapScreenBefore != Charts.Run)
+			{
+				Charts.SceneData = &Scene;
+				Charts.SceneNumber = Number;
+				Charts.Run = MapScreenBefore;
+				Charts.Blocks.clear();
+				Charts.Ground.clear();
+				Charts.Flat.clear();
+				const FWorldMapDrawingTables* Tables = WorldTables();
+				if (Tables != nullptr)
+				{
+					const auto Started = std::chrono::steady_clock::now();
+					char Name[24];
+					std::snprintf(Name, sizeof(Name), "%016llx", static_cast<unsigned long long>(WorldGroundOf(Map, *Tables, false).Hash));
+					Charts.Ground = Name;
+					Charts.BlocksX = Scene.Terrain.BlocksX();
+					Charts.BlocksZ = Scene.Terrain.BlocksZ();
+					Charts.Fog = {Tables->FogColor[0] / 255.0f, Tables->FogColor[1] / 255.0f, Tables->FogColor[2] / 255.0f};
+					std::string IndexText;
+					ReadPackText(Charts.Root + "/" + Name + "/index.txt", IndexText);
+					std::istringstream Index(IndexText);
+					std::vector<FWorldCharts::FBlock> Blocks(static_cast<std::size_t>(Charts.BlocksX * Charts.BlocksZ));
+					int Charted = 0, Lines = 0;
+					std::string Line;
+					while (std::getline(Index, Line))
+					{
+						if (Line.empty() || Line[0] == '#')
+						{
+							continue;
+						}
+						std::istringstream Fields(Line);
+						int Row = -1, Column = -1;
+						std::string Picture, Mask;
+						if (!(Fields >> Row >> Column >> Picture >> Mask) || Row < 0 || Row >= Charts.BlocksZ || Column < 0 || Column >= Charts.BlocksX || Mask.size() != 64)
+						{
+							continue;
+						}
+						++Lines;
+						FWorldCharts::FBlock& Block = Blocks[static_cast<std::size_t>(Row * Charts.BlocksX + Column)];
+						for (std::size_t CellRow = 0; CellRow < 16; ++CellRow)
+						{
+							Block.Mask[CellRow] = static_cast<uint16>(std::strtoul(Mask.substr(CellRow * 4, 4).c_str(), nullptr, 16));
+						}
+						if (Picture != "-")
+						{
+							std::string Path = Charts.Root + "/" + Picture;
+							const std::string Packed = Path.substr(0, Path.size() - 4) + ".bc7";
+							std::error_code Error;
+							bool bInZip = false;
+							const bool bPackedInZip = Path.size() > 4 && PackZipHasFile(Packed, bInZip);
+							Block.Picture = bInZip ? (bPackedInZip ? Packed : Path)
+								: Path.size() > 4 && std::filesystem::exists(std::filesystem::u8path(Packed), Error) ? Packed : Path;
+							++Charted;
+						}
+					}
+					if (Lines == Charts.BlocksX * Charts.BlocksZ)
+					{
+						Charts.Blocks = std::move(Blocks);
+					}
+					std::fprintf(stderr, "world ground: scene %d ground %s: %d blocks listed, %d charts%s (%.1f ms)\n", Number, Name, Lines, Charted,
+						Charts.Blocks.empty() ? " - not drawn from charts" : "",
+						std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - Started).count());
+				}
+			}
+			// The camera turned back: view = M local / 4096 + T, so local = (M / 4096)^-1 (view - T).
+			std::array<std::array<double, 3>, 3> M{};
+			for (std::size_t Row = 0; Row < 3; ++Row)
+			{
+				for (std::size_t Column = 0; Column < 3; ++Column)
+				{
+					M[Row][Column] = Frame.Camera.M[Row][Column] / static_cast<double>(FGteMatrix::One);
+				}
+				Charts.Shift[Row] = Frame.Camera.T[Row];
+			}
+			const double Determinant = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
+				+ M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+			if (std::abs(Determinant) < 1e-9)
+			{
+				Charts.Terrain = nullptr;
+				return;
+			}
+			for (std::size_t Row = 0; Row < 3; ++Row)
+			{
+				for (std::size_t Column = 0; Column < 3; ++Column)
+				{
+					const std::size_t R1 = (Column + 1) % 3, R2 = (Column + 2) % 3, C1 = (Row + 1) % 3, C2 = (Row + 2) % 3;
+					Charts.Back[Row][Column] = (M[R1][C1] * M[R2][C2] - M[R1][C2] * M[R2][C1]) / Determinant;
+				}
+			}
+			Charts.TargetX = Frame.TargetX;
+			Charts.TargetZ = Frame.TargetZ;
+			Charts.Terrain = &Scene.Terrain;
+		}
+
+		/**
+		 * A terrain triangle drawn from its block's chart (FWorldCharts), true if it was; false: it goes today's way
+		 * (counted as dynamic, failed or waiting).
+		 */
+		bool PushWorldChart(FCollector& Into, const FVram& Vram, const FWorldMapPolygon& Polygon, const FMapPiece& Piece, const FTexturePage& Page,
+			const FClutPosition& TexelClut, std::array<FCorner, 4> Corners, int Count, const FLook& Look, EBlend Blend)
+		{
+			const std::array<std::array<float, 3>, 4>& View = Piece.View;
+			FWorldCharts& Charts = WorldCharts;
+			if (Charts.Terrain == nullptr)
+			{
+				return false;
+			}
+			if (Count != 3 || Polygon.bPortRows || Blend != EBlend::Opaque || !Polygon.bTextured)
+			{
+				++Charts.Failed;
+				return false;
+			}
+			// The corners' world places (whole units; x east, z south), and the cell under their middle.
+			std::array<double, 3> WorldX{}, WorldZ{};
+			double MiddleX = 0.0, MiddleZ = 0.0;
+			for (std::size_t Corner = 0; Corner < 3; ++Corner)
+			{
+				std::array<double, 3> Local{};
+				for (std::size_t Row = 0; Row < 3; ++Row)
+				{
+					for (std::size_t Column = 0; Column < 3; ++Column)
+					{
+						Local[Row] += Charts.Back[Row][Column] * (View[Corner][Column] - Charts.Shift[Column]);
+					}
+				}
+				WorldX[Corner] = Charts.TargetX + Local[0];
+				WorldZ[Corner] = Charts.TargetZ - Local[2];
+				MiddleX += WorldX[Corner] / 3.0;
+				MiddleZ += WorldZ[Corner] / 3.0;
+			}
+			constexpr int CellSide = 128;
+			const int CellX = static_cast<int>(std::floor(MiddleX / CellSide)), CellZ = static_cast<int>(std::floor(MiddleZ / CellSide));
+			// Each corner's place in the cell: 0 or 1 across and down, within a tenth of a cell.
+			std::array<int, 3> Across{}, Down{};
+			for (std::size_t Corner = 0; Corner < 3; ++Corner)
+			{
+				const double FractionX = (WorldX[Corner] - CellX * CellSide) / CellSide, FractionZ = (WorldZ[Corner] - CellZ * CellSide) / CellSide;
+				Across[Corner] = static_cast<int>(std::lround(FractionX));
+				Down[Corner] = static_cast<int>(std::lround(FractionZ));
+				if (Across[Corner] < 0 || Across[Corner] > 1 || Down[Corner] < 0 || Down[Corner] > 1 || std::abs(FractionX - Across[Corner]) > 0.1
+					|| std::abs(FractionZ - Down[Corner]) > 0.1)
+				{
+					++Charts.Failed;
+					return false;
+				}
+			}
+			const int CellsX = Charts.BlocksX * 16, CellsZ = Charts.BlocksZ * 16;
+			const int WrappedX = ((CellX % CellsX) + CellsX) % CellsX, WrappedZ = ((CellZ % CellsZ) + CellsZ) % CellsZ;
+			const int BlockNumber = (WrappedZ >> 4) * Charts.BlocksX + (WrappedX >> 4);
+			const int InX = WrappedX & 15, InZ = WrappedZ & 15;
+			const uint32 Word = Charts.Terrain->VertexWord(BlockNumber, (InZ >= 8 ? 2 : 0) | (InX >= 8 ? 1 : 0), InX & 7, InZ & 7);
+			// The check: the word's page, bank and each corner's texels are the triangle's own.
+			const FClutPosition Clut = FClutPosition::FromAttribute(Polygon.Clut);
+			const int Row = Clut.Y - WorldFogRow;
+			bool bSame = Polygon.TexturePage == WorldTerrainPages[Word >> 8 & 7] && Clut.X == 0 && Row >= 0 && Row < 2 * WorldFogLevels
+				&& Row / WorldFogLevels == static_cast<int>(Word >> 11 & 1);
+			const std::array<uint16, 4> Texels = WorldCellTexels(Word);
+			for (std::size_t Corner = 0; bSame && Corner < 3; ++Corner)
+			{
+				const uint16 Expected = Texels[static_cast<std::size_t>(Across[Corner] + 2 * Down[Corner])];
+				bSame = Polygon.U[Corner] == (Expected & 0xFF) && Polygon.V[Corner] == (Expected >> 8);
+			}
+			if (!bSame)
+			{
+				++Charts.Failed;
+				return false;
+			}
+			const FWorldCharts::FBlock& Block = Charts.Blocks[static_cast<std::size_t>(BlockNumber)];
+			if (Block.Picture.empty() || (Block.Mask[static_cast<std::size_t>(InZ)] >> InX & 1) != 0)
+			{
+				++Charts.Dynamic;
+				// A water cell whose tile is one flat colour (the water's mean: a hard dark square among the waves) beside
+				// moving water: drawn as its first moving water neighbour's tile (north, west, south, east), alive with it
+				// (tools/world_ground.py marks such a cell dynamic by the same rule, so the land is not blended toward it).
+				uint32 Drawn = Word;
+				if ((Word & 0x1000) != 0 && WorldTileFlat(Vram, Word))
+				{
+					constexpr std::array<std::array<int, 2>, 4> Sides{{{0, -1}, {-1, 0}, {0, 1}, {1, 0}}};
+					for (const std::array<int, 2>& Side : Sides)
+					{
+						const int X = (WrappedX + Side[0] + CellsX) % CellsX, Z = (WrappedZ + Side[1] + CellsZ) % CellsZ;
+						const int Number = (Z >> 4) * Charts.BlocksX + (X >> 4);
+						const uint32 Other = Charts.Terrain->VertexWord(Number, ((Z & 15) >= 8 ? 2 : 0) | ((X & 15) >= 8 ? 1 : 0), X & 7, Z & 7);
+						const bool bMoving = (Charts.Blocks[static_cast<std::size_t>(Number)].Mask[static_cast<std::size_t>(Z & 15)] >> (X & 15) & 1) != 0;
+						if (bMoving && (Other & 0x1000) != 0 && (Other & 0xF00) == (Word & 0xF00) && !WorldTileFlat(Vram, Other))
+						{
+							Drawn = Other;
+							++Charts.Borrowed;
+							break;
+						}
+					}
+				}
+				// Where today's path draws it from VRAM (its texels animated, or its page without the pack's pictures): the
+				// same texels, palette row and blend, its tile smooth (FlagTileSmooth). A page with pictures: today's way.
+				const bool bAnimated = Drawn != Word || TexelsAnimated(Page, Piece);
+				const bool bPictures = Options.bHd && !Pack.empty() && Page.Y < FVram::Height && PageState(Vram, PackTextureView(Page, TexelClut)) != 0;
+				if (!bAnimated && bPictures)
+				{
+					return false;
+				}
+				const int BaseU = static_cast<int>(Drawn >> 12 & 0xF0), BaseV = static_cast<int>(Drawn >> 16 & 0xF0);
+				const std::array<uint16, 4> DrawnTexels = WorldCellTexels(Drawn);
+				for (std::size_t Corner = 0; Corner < 3; ++Corner)
+				{
+					const uint16 Texel = DrawnTexels[static_cast<std::size_t>(Across[Corner] + 2 * Down[Corner])];
+					Corners[Corner].U = static_cast<float>((Texel & 0xFF) == BaseU + 15 ? BaseU + 16 : BaseU);
+					Corners[Corner].V = static_cast<float>((Texel >> 8) == BaseV + 15 ? BaseV + 16 : BaseV);
+				}
+				FLook Smooth = Look;
+				Smooth.Flags += FlagTileSmooth;
+				Smooth.Clamp = {static_cast<float>(BaseU), static_cast<float>(BaseV), static_cast<float>(BaseU + 15), static_cast<float>(BaseV + 15)};
+				MapAnimatedPieces += bAnimated ? 1 : 0;
+				SceneryVram += bAnimated ? 0 : 1;
+				++FromVram;
+				++Charts.Smooth;
+				PushPrimitive(Into.Get(Blend, {}), Corners, Count, Smooth);
+				return true;
+			}
+			if (!IsReady(Block.Picture))
+			{
+				++Charts.Waiting;
+				return false;
+			}
+			// The whole-tile mapping: the cell is 64 x 64 pixels of the block's 1024 (its sixteenth a side), a corner at its edge.
+			for (std::size_t Corner = 0; Corner < 3; ++Corner)
+			{
+				Corners[Corner].U = static_cast<float>(InX + Across[Corner]) / 16.0f;
+				Corners[Corner].V = static_cast<float>(InZ + Down[Corner]) / 16.0f;
+			}
+			FLook OnChart = Look;
+			OnChart.Clamp = {0.0f, 0.0f, 1.0f, 1.0f};
+			OnChart.Area = {Charts.Fog[0], Charts.Fog[1], Charts.Fog[2], -2.0f - static_cast<float>(Row % WorldFogLevels)};
+			PushPrimitive(Into.Get(EBlend::Opaque, Block.Picture), Corners, Count, OnChart);
+			++Charts.Drawn;
+			++SceneryHd;
+			return true;
+		}
+
 		/** Whether a piece's texels lie (partly) in a VRAM rectangle the program's animations have written (MapAnimated). */
 		bool TexelsAnimated(const FTexturePage& Page, const FMapPiece& Piece) const
 		{
@@ -4760,6 +6652,11 @@ namespace Xeno
 			Look.Flags = (Polygon.bRaw ? FlagRaw : 0.0f) + (Polygon.bSemiTransparent ? FlagSemi : 0.0f);
 			Look.Clamp = {Piece.TexelMin[0], Piece.TexelMin[1], Piece.TexelMax[0], Piece.TexelMax[1]};
 			const EBlend Blend = Polygon.bSemiTransparent ? BlendOf(Page.Blend) : EBlend::Opaque;
+			// The ground's charts (XENO_WORLD_GROUND, FWorldCharts): a terrain triangle of a charted cell from its block's chart.
+			if (Polygon.Layer == EWorldMapLayer::Terrain && !WorldCharts.Blocks.empty() && PushWorldChart(Into, Vram, Polygon, Piece, Page, Clut, Corners, Count, Look, Blend))
+			{
+				return;
+			}
 			switch (Polygon.Layer)
 			{
 			case EWorldMapLayer::Sprite:
@@ -5143,8 +7040,65 @@ namespace Xeno
 				{
 					MapAnimated.push_back(Upload.Rect);
 				}
+				AuditAnimatedUpload(Map.Drawing().Vram(), Upload);
 			}
 		}
+
+		/**
+		 * XENO_ANIMATED_AUDIT=<file> (for checks): each world map tile animation's upload as it is made, looked up in the pack
+		 * under each terrain page holding it and each fog row's palette (Beetle's names: the upload's units, the palette as
+		 * VRAM holds it, or its reduced range); a line per upload seen with a new palette state: the rectangle, the units'
+		 * CRC, the page, and how many of the 64 rows have a picture (and which).
+		 */
+		void AuditAnimatedUpload(const FVram& Vram, const FVramImage& Upload)
+		{
+			static std::FILE* Audit = [] {
+				const char* Path = std::getenv("XENO_ANIMATED_AUDIT");
+				return Path != nullptr && *Path != 0 ? std::fopen(Path, "w") : nullptr;
+			}();
+			if (Audit == nullptr || Pack.empty())
+			{
+				return;
+			}
+			const uint32 Units = Crc32OfUnits(Upload.Units);
+			for (const uint16 Attribute : WorldTerrainPages)
+			{
+				const FTexturePage Page = FTexturePage::FromAttribute(Attribute);
+				if (Upload.Rect.X < Page.X || Upload.Rect.X >= Page.X + 64 * (1 << static_cast<int>(Page.Depth)) || Upload.Rect.Y < Page.Y || Upload.Rect.Y >= Page.Y + 256)
+				{
+					continue;
+				}
+				uint64 Found = 0;
+				uint32 PaletteState = 2166136261u;
+				int Parts = 0;
+				for (int Row = 0; Row < 2 * WorldFogLevels; ++Row)
+				{
+					const uint32 View = PackTextureView(Page, FClutPosition{0, WorldFogRow + Row});
+					for (const FBeetleTexturePart& Part : BeetleTextureParts(Vram, WholePage(View)))
+					{
+						if (Part.Upload != Units)
+						{
+							continue;
+						}
+						Parts += Row == 0 ? 1 : 0;
+						PaletteState = (PaletteState ^ Part.Palette) * 16777619u;
+						if (InPack(PackKey(Part.Upload, Part.Palette)) != nullptr || InPack(PackKey(Part.Upload, Part.ReducedPalette)) != nullptr)
+						{
+							Found |= 1ull << Row;
+						}
+					}
+				}
+				const uint64 Seen = static_cast<uint64>(Units) << 32 ^ PaletteState ^ static_cast<uint64>(Attribute) << 20;
+				if (!AuditedUploads.insert(Seen).second)
+				{
+					continue;
+				}
+				std::fprintf(Audit, "%d,%d,%d,%d,%08x,%02x,%d,%d,%016llx\n", Upload.Rect.X, Upload.Rect.Y, Upload.Rect.Width, Upload.Rect.Height, Units,
+					Attribute, Parts, std::popcount(Found), static_cast<unsigned long long>(Found));
+				std::fflush(Audit);
+			}
+		}
+		std::unordered_set<uint64> AuditedUploads;
 
 		// ---- The Battling program (the gear arena). Its frame is in the world map's form (Battling/BattlingDrawing.h: "the
 		// same renderer draws both"), drawn as Weltall's own view of it draws it (MIT): Source/Weltall/Private/Screens/
@@ -5246,6 +7200,14 @@ namespace Xeno
 		std::shared_ptr<const FMdecPicture> MovieShown;
 		uint32 MoviePictureSeen = 0;
 		int MovieRevision = 0;
+		/** The undub's subtitle line over the picture shown, or null (MoviePictureView.cpp, Follow). From thousandwheels-coder's
+		 * patch (xenogears-hd issue 6, 07.12.2026). */
+		std::shared_ptr<const FMovieSubtitlePicture> MovieSubtitle;
+		/** Counts the changes of MovieSubtitle (FFrameInfo::MovieSubtitle): the display fetches the line's picture only then. */
+		int MovieSubtitleRevision = 0;
+		/** XENO_MOVIE_SUBTITLE_TEST's made-up line (TestSubtitle): kept while its line number and the picture's size hold. */
+		std::shared_ptr<const FMovieSubtitlePicture> TestLine;
+		int TestLineNumber = -1, TestLineWidth = 0, TestLineHeight = 0;
 		/** The field's movie last followed showed full screen (alone, or with the message windows over it). */
 		bool bMovieOverScene = false, bMovieOverField = false;
 		const FMoviePlayer* MoviePlayerSeen = nullptr;
@@ -5267,6 +7229,11 @@ namespace Xeno
 		void ResetScreens()
 		{
 			MovieShown.reset();
+			if (MovieSubtitle)
+			{
+				MovieSubtitle.reset();
+				++MovieSubtitleRevision;
+			}
 			MoviePictureSeen = 0;
 			MoviePlayerSeen = nullptr;
 			bMovieOverScene = bMovieOverField = false;
@@ -5325,6 +7292,62 @@ namespace Xeno
 		/** What follows each frame of the game: the world map's culling and animations, the screens shown. */
 		void AfterFrame();
 
+		/** XENO_FRAME_RECORD (FFrameRecord): the sprites' frames of the game frame just run, the new ones written. */
+		void RecordFrames();
+		/**
+		 * One sprite's frame (its parts in the kernel's order) of a battle drawer (Running null) or a field character
+		 * (Running and View given), written when new.
+		 */
+		void RecordSpriteFrame(const char* Kind, const FVram& Vram, int Index, uint32 BlendKey, const std::vector<const FSpriteQuad*>& Parts,
+			const FFieldProgram* Running, const FFieldCharacterView* View);
+		/** The battle frame's step or the field frame's tick last recorded (a frame drawn again over game frames is looked at once). */
+		long long RecordedBattleStep = -1, RecordedFieldTick = -1;
+
+		/**
+		 * XENO_MOVIE_SUBTITLE_TEST's made-up line at a movie frame (FSession::TestSubtitleLine says where and when), or null
+		 * in its gaps: a bar of 224 alpha, squares of 8 pixels in white and a colour that goes round with the line's number,
+		 * premultiplied as the undub's lines are (MovieSubtitles.h). The same line keeps its picture, as the core's lines do.
+		 */
+		std::shared_ptr<const FMovieSubtitlePicture> TestSubtitle(uint32 MovieFrame, int32 Width, int32 Height)
+		{
+			int Number = 0;
+			int Rect[4] = {};
+			if (!FSession::TestSubtitleLine(MovieFrame, Width, Height, Number, Rect))
+			{
+				return nullptr;
+			}
+			if (TestLine && Number == TestLineNumber && Width == TestLineWidth && Height == TestLineHeight)
+			{
+				return TestLine;
+			}
+			static constexpr uint8 Colours[3][3] = {{255, 208, 0}, {0, 192, 255}, {255, 64, 160}};
+			constexpr uint32 Alpha = 224;
+			auto Picture = std::make_shared<FMovieSubtitlePicture>();
+			Picture->X = Rect[0];
+			Picture->Y = Rect[1];
+			Picture->Width = Rect[2];
+			Picture->Height = Rect[3];
+			Picture->Pixels.resize(static_cast<std::size_t>(Rect[2]) * Rect[3] * 4);
+			for (int32 Row = 0; Row < Rect[3]; ++Row)
+			{
+				for (int32 Column = 0; Column < Rect[2]; ++Column)
+				{
+					const uint8* Colour = (Row / 8 + Column / 8) % 2 == 0 ? Colours[Number % 3] : nullptr;
+					uint8* Out = &Picture->Pixels[(static_cast<std::size_t>(Row) * Rect[2] + Column) * 4];
+					for (int Channel = 0; Channel < 3; ++Channel)
+					{
+						Out[Channel] = static_cast<uint8>(((Colour != nullptr ? Colour[Channel] : 255u) * Alpha + 127) / 255);
+					}
+					Out[3] = static_cast<uint8>(Alpha);
+				}
+			}
+			TestLine = std::move(Picture);
+			TestLineNumber = Number;
+			TestLineWidth = Width;
+			TestLineHeight = Height;
+			return TestLine;
+		}
+
 		void FollowScreens()
 		{
 			if (!Loop)
@@ -5358,6 +7381,19 @@ namespace Xeno
 			if (Player->Picture() && (Player->PictureNumber() != MoviePictureSeen || Player->Picture() != MovieShown))
 			{
 				MovieShown = Player->Picture();
+				std::shared_ptr<const FMovieSubtitlePicture> Line = Player->Subtitle();
+				// XENO_MOVIE_SUBTITLE_TEST=1 (for measuring only: the display's subtitle layer seen without an undub's disc): a
+				// made-up line over every movie in place of the disc's own (TestSubtitle). Read at each picture, so a headless
+				// check can run a session with it and one without side by side (session_smoke).
+				if (std::getenv("XENO_MOVIE_SUBTITLE_TEST") != nullptr)
+				{
+					Line = TestSubtitle(Player->FrameNumber(), MovieShown->Width, MovieShown->Height);
+				}
+				if (Line != MovieSubtitle)
+				{
+					MovieSubtitle = std::move(Line);
+					++MovieSubtitleRevision;
+				}
 				MoviePictureSeen = Player->PictureNumber();
 				MovieShownFrame = Player->FrameNumber();
 				++MovieRevision;
@@ -5648,6 +7684,74 @@ namespace Xeno
 			return Index.Error().Message;
 		}
 		I.Index = std::make_unique<FGameFileIndex>(std::move(*Index));
+		// XENO_STAGE_RECORDS=<file> (07.12.2026, the ground drawn whole for every battle stage): every formation of the
+		// field maps' and the world map regions' encounter tables, the first one of each stage, a line each:
+		// "<stage> <where> <formation record, hex>" (the tour, XENO_STAGE_TOUR, fights them one after another).
+		if (const char* RecordsPath = std::getenv("XENO_STAGE_RECORDS"); RecordsPath != nullptr && *RecordsPath != 0)
+		{
+			std::map<int, std::vector<std::pair<std::string, std::string>>> Stages;
+			const auto Take = [&Stages](std::span<const uint8> Table, const std::string& Where)
+			{
+				for (std::size_t At = 0; At + FBattleFormation::RecordSize <= Table.size(); At += FBattleFormation::RecordSize)
+				{
+					const std::span<const uint8, FBattleFormation::RecordSize> Record(Table.data() + At, FBattleFormation::RecordSize);
+					if (std::all_of(Record.begin(), Record.end(), [](uint8 Byte) { return Byte == 0; }))
+					{
+						continue;
+					}
+					const int Stage = FBattleFormation::FromRecord(Record).Stage;
+					std::string Hex;
+					char Byte[3];
+					for (const uint8 Value : Record)
+					{
+						std::snprintf(Byte, sizeof(Byte), "%02x", Value);
+						Hex += Byte;
+					}
+					// Up to five different formations a stage: one may not be fought as the tour fights it (its event wants
+					// a party the tour has not), the next is tried then.
+					auto& Known = Stages[Stage];
+					if (Known.size() < 5 && std::none_of(Known.begin(), Known.end(), [&Hex](const auto& Entry) { return Entry.second == Hex; }))
+					{
+						Known.emplace_back(Where + "#" + std::to_string(At / FBattleFormation::RecordSize), Hex);
+					}
+				}
+			};
+			for (int32 Map = 0; Map < FieldMapCount; ++Map)
+			{
+				if (auto Loaded = LoadFieldMap(I.Disc->Image(), *I.Index, Map))
+				{
+					Take(Loaded->Encounters, "map" + std::to_string(Map));
+				}
+			}
+			for (int32 Group = 0; Group < WorldMapFiles::GroupCount; ++Group)
+			{
+				const FIndexRecord* Header = I.Index->Find(WorldMapFiles::Directory, WorldMapFiles::Archive(WorldMapFiles::GroupHeader(Group)));
+				const auto Packed = Header != nullptr ? ReadFileSectors(I.Disc->Image(), *Header) : TResult<std::vector<uint8>>(MakeError("no header"));
+				const auto Archive = Packed ? UnpackLzss(*Packed) : TResult<std::vector<uint8>>(Packed.Error());
+				const auto Scene = Archive ? ParseWorldMapArchive(*Archive) : TResult<FWorldMapScene>(Archive.Error());
+				for (std::size_t Region = 0; Scene && Region < Scene->Regions.size(); ++Region)
+				{
+					std::vector<uint8> Table;
+					for (const auto& Formation : Scene->Regions[Region].Formations)
+					{
+						Table.insert(Table.end(), Formation.begin(), Formation.end());
+					}
+					Take(Table, "world" + std::to_string(Group) + "." + std::to_string(Region));
+				}
+			}
+			if (std::FILE* File = std::fopen(RecordsPath, "wb"))
+			{
+				for (const auto& [Stage, Entries] : Stages)
+				{
+					for (const auto& Entry : Entries)
+					{
+						std::fprintf(File, "%d %s %s\n", Stage, Entry.first.c_str(), Entry.second.c_str());
+					}
+				}
+				std::fclose(File);
+			}
+			std::fprintf(stderr, "stage records: %zu stages of %d on the disc -> %s\n", Stages.size(), FBattleStageFiles::Count(*I.Index), RecordsPath);
+		}
 		TResult<FDiscIdentity> Identity = MakeError("no disc");
 		if (TranslationImage.empty())
 		{
@@ -5727,7 +7831,62 @@ namespace Xeno
 		I.PlayedNumber = !TranslationImage.empty() ? 0 : DiscNumberOfRelease(Identity->Release) - 1;
 		I.GamesFolder = GamesFolder;
 		I.TranslationImage = TranslationImage;
+		// The voices from another disc (SetVoices), for a translation played: the original's discs of those voices, where
+		// the drive looks for a disc (DiscFolders), the undub's for "ja", the USA's for "en", never a patched copy. One
+		// not found is no error: the voices stay the disc played's own.
+		if (!I.VoiceChoice.empty() && !TranslationImage.empty())
+		{
+			const bool bJapanese = I.VoiceChoice == "ja";
+			const std::vector<std::filesystem::path> Folders = I.DiscFolders();
+			bool bFound = false;
+			for (int Number = 0; Number < static_cast<int>(I.VoiceDiscs.size()); ++Number)
+			{
+				const Xeno::EOriginalDisc Wanted = bJapanese ? (Number == 0 ? Xeno::EOriginalDisc::UndubDisc1 : Xeno::EOriginalDisc::UndubDisc2)
+					: (Number == 0 ? Xeno::EOriginalDisc::UsaDisc1 : Xeno::EOriginalDisc::UsaDisc2);
+				std::filesystem::path File;
+				for (const std::filesystem::path& Folder : Folders)
+				{
+					if (File = Xeno::FindOriginalDisc(Folder, Wanted); !File.empty())
+					{
+						break;
+					}
+				}
+				if (File.empty())
+				{
+					continue;
+				}
+				FImpl::FAddedDisc Opened;
+				if (const std::string Why = FImpl::OpenAddedDisc(File, Opened); !Why.empty())
+				{
+					std::fprintf(stderr, "xeno: voice disc %d at %s cannot be used: %s\n", Number + 1, FImpl::Utf8Of(File).c_str(), Why.c_str());
+					continue;
+				}
+				Opened.File = FImpl::Utf8Of(File);
+				I.VoiceDiscs[static_cast<std::size_t>(Number)] = std::move(Opened);
+				bFound = true;
+				std::fprintf(stderr, "xeno: voice disc %d (%s): %s\n", Number + 1, bJapanese ? "Japanese" : "English", I.VoiceDiscs[static_cast<std::size_t>(Number)].File.c_str());
+			}
+			if (!bFound)
+			{
+				std::fprintf(stderr, "xeno: no voice disc (%s) found: the voices stay the translation's own\n", bJapanese ? "Japanese" : "English");
+			}
+		}
 		return I.PowerOn();
+	}
+
+	void FSession::SetVoices(const std::string& Choice)
+	{
+		Impl->VoiceChoice = Choice == "ja" || Choice == "en" ? Choice : std::string();
+	}
+
+	int FSession::VoiceDiscsHeld() const
+	{
+		int Held = 0;
+		for (const FImpl::FAddedDisc& Voice : Impl->VoiceDiscs)
+		{
+			Held += Voice.Index ? 1 : 0;
+		}
+		return Held;
 	}
 
 	std::string FSession::Restart()
@@ -6227,6 +8386,11 @@ namespace Xeno
 		return Out;
 	}
 
+	std::array<std::string, 3> FSession::PackPartRoots() const
+	{
+		return {Impl->PackFrames, Impl->PackGround, Impl->PackWorld};
+	}
+
 	std::string FSession::SetPack(const std::string& Folder)
 	{
 		FImpl& I = *Impl;
@@ -6280,6 +8444,8 @@ namespace Xeno
 			{
 				std::fprintf(stderr, "pack zip: %d pictures are not stored (compressed): they are left out\n", Zip->SkippedEntries());
 			}
+			I.AddPackOverlay();
+			I.TakePackParts(Folder, *Zip);
 			return {};
 		}
 		std::error_code Error;
@@ -6298,6 +8464,7 @@ namespace Xeno
 				Have = std::max(Have, Kind);
 			}
 		}
+		I.AddPackOverlay();
 		return Error ? "pack unreadable: " + Error.message() : std::string{};
 	}
 
@@ -6309,6 +8476,17 @@ namespace Xeno
 	std::vector<uint8_t> FSession::PageImage(const std::string& Key, int& Size) const
 	{
 		return BuildPage(PageJob(Key), Impl->Reader, Size);
+	}
+
+	bool FSession::TexelsCutOut(uint32_t View, int U0, int V0, int U1, int V1)
+	{
+		const FVram* Vram = Impl->SceneVram();
+		if (Vram == nullptr)
+		{
+			return false;
+		}
+		const std::array<std::array<float, 2>, 4> Texels{{{static_cast<float>(U0), static_cast<float>(V0)}, {static_cast<float>(U1), static_cast<float>(V1)}}};
+		return Impl->TexelsCutOut(*Vram, TextureViewPage(View), TextureViewClut(View), Texels, 2);
 	}
 
 	FPageJob FSession::PageJob(const std::string& Key) const
@@ -6444,6 +8622,12 @@ namespace Xeno
 	void FSession::SetLazyTextures(bool bLazy)
 	{
 		Impl->bLazy = bLazy;
+	}
+
+	void FSession::ForgetTexture(const std::string& Key)
+	{
+		Impl->Ready.erase(Key);
+		Impl->Wanted.erase(Key);
 	}
 
 	void FSession::MarkTextureReady(const std::string& Key)
@@ -6933,7 +9117,147 @@ namespace Xeno
 		I.AfterFrame();
 		if (Error)
 		{
+			// The tour's process ends at the core's stop (its driver, out/whole_frames/stage_tour.py, starts the next one):
+			// the record at fault is marked as not fought, so the next run takes the stage's next formation.
+			if (I.Tour.bOn)
+			{
+				I.TourBlame("failed", Error->Message);
+				std::fprintf(stderr, "tour: the core stopped (%s): exit\n", Error->Message.c_str());
+				std::fflush(stderr);
+				std::_Exit(3);
+			}
 			return Error->Message;
+		}
+		// XENO_STAGE_TOUR=<records> (07.12.2026, the ground drawn whole for every stage): as a battle begins, the next
+		// record's battle is chained (the kernel starts it straight after this one, however this one ends); the battle is
+		// won as F4 wins it once its ground is dumped (XENO_GROUND_DUMP, a folder per battle) and 600 frames have shown
+		// the stage, or after TourFrames; the script's Cross takes the results on.
+		// Out of battle for 600 frames after a battle (the chain broke: a lost battle's title, an event's way back to the
+		// field): the process ends, the record at fault marked, for the driver to start the next run.
+		if (I.Tour.bOn && I.Tour.LastStep >= 0)
+		{
+			I.Tour.Outside = I.Loop->Battle() != nullptr ? 0 : I.Tour.Outside + 1;
+			if (I.Tour.Outside >= 600)
+			{
+				I.TourBlame("failed", "the chain broke: no battle followed");
+				std::fprintf(stderr, "tour: no battle for 600 frames: exit\n");
+				std::fflush(stderr);
+				std::_Exit(5);
+			}
+		}
+		if (I.Tour.bOn && I.Loop->Battle() != nullptr && I.BattleFrame() != nullptr)
+		{
+			// A new battle: its show's step starts again (a chained battle's program may take the last one's address).
+			const long long Step = static_cast<long long>(I.BattleFrame()->Step);
+			const bool bNew = Step < I.Tour.LastStep || I.Tour.LastStep < 0;
+			I.Tour.LastStep = Step;
+			if (bNew)
+			{
+				// The battle before left no dump: its record is marked, the stage's next formation is taken later.
+				if (I.Tour.Fighting >= 0 && !I.TourDumped(I.Tour.Fighting))
+				{
+					I.TourMark(I.Tour.Fighting, "nodump", "the battle ended without a dump");
+				}
+				I.Tour.Fighting = I.Tour.Pending;
+				I.Tour.Pending = -1;
+				// The next record: of another stage than this battle's, not dumped, not tried.
+				for (std::size_t K = I.Tour.Next; K < I.Tour.Records.size(); ++K)
+				{
+					if (!I.TourSkips(K) && (I.Tour.Fighting < 0 || I.Tour.Records[K].first != I.Tour.Records[static_cast<std::size_t>(I.Tour.Fighting)].first))
+					{
+						I.Tour.Pending = static_cast<int>(K);
+						break;
+					}
+				}
+				FKernelState& Kernel = I.Session->Kernel();
+				if (I.Tour.Pending >= 0)
+				{
+					const std::vector<uint8>& Record = I.Tour.Records[static_cast<std::size_t>(I.Tour.Pending)].second;
+					std::copy(Record.begin(), Record.end(), Kernel.Formations.begin());
+					Kernel.ChainedBattle = 1;
+					Kernel.BattleKind = 0;
+					I.Tour.Next = static_cast<std::size_t>(I.Tour.Pending) + 1;
+				}
+				// For the driver: the records fought and on its way (a hang is one of theirs).
+				if (std::FILE* File = std::fopen((std::filesystem::path(I.GroundDump.Folder) / "current.txt").string().c_str(), "wb"))
+				{
+					std::fprintf(File, "%d %d\n", I.Tour.Fighting, I.Tour.Pending);
+					std::fclose(File);
+				}
+				I.Tour.Frames = 0;
+				I.Tour.bChained = false;
+				I.Tour.bWon = false;
+				I.Tour.Refusals = 0;
+				I.Tour.SinceChain = 0;
+				I.GroundDump.Clear();
+				I.GroundDump.Sub = I.Tour.Fighting < 0 ? "first" : "stage" + I.Tour.Records[static_cast<std::size_t>(I.Tour.Fighting)].first;
+				std::fprintf(stderr, "tour: battle %s (record %d), next record %d of %zu\n", I.GroundDump.Sub.c_str(), I.Tour.Fighting, I.Tour.Pending, I.Tour.Records.size());
+			}
+			++I.Tour.Frames;
+			// The party kept at full HP (a lost battle goes back to the title and ends the chain).
+			{
+				FBattleContext& Context = const_cast<FBattleContext&>(I.Loop->Battle()->Runtime().Context());
+				for (std::size_t Slot = 0; Slot < FBattleContext::PartySlotCount; ++Slot)
+				{
+					FBattleCombatant& Member = Context.Combatants[Slot];
+					if (Member.MaxHp > 0)
+					{
+						Member.Hp = Member.MaxHp;
+					}
+					if (Member.GearPart.MaxHp > 0)
+					{
+						Member.GearPart.Hp = Member.GearPart.MaxHp;
+					}
+				}
+			}
+			const bool bDumped = I.GroundDump.WrittenAt > I.FramesAfter - I.Tour.Frames;
+			// The battle the state leads to (no record's) is left at once; a record's after 600 frames with its dump
+			// written (the camera has shown the stage round), or after TourFrames without one.
+			const bool bDue = I.Tour.Fighting < 0 ? I.Tour.Frames >= 90 : (bDumped && I.Tour.Frames >= 600) || I.Tour.Frames >= FImpl::FTour::TourFrames;
+			// A battle that goes on after its win (an event keeps an enemy acting with no HP): its end set won 300 frames
+			// on, and 900 frames on the process ends, for the driver to start the next run past this stage.
+			if (I.Tour.bChained)
+			{
+				++I.Tour.SinceChain;
+				if (I.Tour.SinceChain == 300 || I.Tour.SinceChain == 600)
+				{
+					const_cast<FBattleContext&>(I.Loop->Battle()->Runtime().Context()).End = BattleEnd::Won;
+					std::fprintf(stderr, "tour: the battle goes on %d frames after its win: its end set won\n", I.Tour.SinceChain);
+				}
+				if (I.Tour.SinceChain >= 900)
+				{
+					if (!I.TourDumped(I.Tour.Fighting))
+					{
+						I.TourMark(I.Tour.Fighting, "nodump", "the battle did not end and left no dump");
+					}
+					std::fprintf(stderr, "tour: the battle does not end: exit\n");
+					std::fflush(stderr);
+					std::_Exit(4);
+				}
+			}
+			// The win asked for again every 60 frames until the battle takes it (an enemy may still be acting).
+			if (I.Tour.bChained && !I.Tour.bWon && I.Tour.Frames % 60 == 0)
+			{
+				const std::string Won = Cheat("win");
+				I.Tour.bWon = Won.empty() || Won.find("already decided") != std::string::npos;
+			}
+			if (!I.Tour.bChained && bDue)
+			{
+				if (I.Tour.Fighting >= 0 && !bDumped && !I.TourDumped(I.Tour.Fighting))
+				{
+					I.TourMark(I.Tour.Fighting, "nodump", "no ground dumped in its frames");
+				}
+				if (I.Tour.Pending < 0)
+				{
+					std::fprintf(stderr, "tour: done, no record left\n");
+					std::fflush(stderr);
+					std::_Exit(0);
+				}
+				I.Tour.bChained = true;
+				const std::string Won = Cheat("win");
+				I.Tour.bWon = Won.empty() || Won.find("already decided") != std::string::npos;
+				std::fprintf(stderr, "tour: %s after %d frames%s\n", bDumped ? "dumped" : "not dumped", I.Tour.Frames, Won.empty() ? "" : (", win: " + Won).c_str());
+			}
 		}
 		// A disc the game waits on is looked for again now and then (the game itself asks only as the player confirms):
 		// found, the session has it, and the player's next confirmation goes on with it.
@@ -7154,6 +9478,10 @@ namespace Xeno
 	{
 		FImpl& I = *this;
 		++I.FramesAfter;
+		if (FrameRecord.File != nullptr)
+		{
+			I.RecordFrames();
+		}
 		if (FlashCount.bOn)
 		{
 			++FlashCount.Frames;
@@ -7194,6 +9522,232 @@ namespace Xeno
 			I.MapAnimated.clear();
 		}
 		I.FollowScreens();
+	}
+
+	void FSession::FImpl::RecordFrames()
+	{
+		FImpl& I = *this;
+		if (const FBattleShowFrame* Battle = I.BattleFrame())
+		{
+			if (static_cast<long long>(Battle->Step) == I.RecordedBattleStep)
+			{
+				return;
+			}
+			I.RecordedBattleStep = Battle->Step;
+			I.RecordedFieldTick = -1;
+			// Each sprite drawer's parts (AddBattleQuad's rule: a glyph's quad has no cell); shadows, numbers and the rest left out.
+			std::map<uint16, std::vector<const FSpriteQuad*>> Drawers;
+			for (const FBattleShowQuad& Entry : Battle->Quads)
+			{
+				const FSpriteQuad& Quad = Entry.Quad;
+				const bool bPart = WithoutTask8() || Quad.CellV0 != 0 || Quad.CellV1 != 0;
+				if (Entry.Drawer < Battle->Drawers.size() && Battle->Drawers[Entry.Drawer].Kind == EBattleShowDrawer::Sprite && bPart)
+				{
+					Drawers[Entry.Drawer].push_back(&Quad);
+				}
+			}
+			for (const auto& [Drawer, Parts] : Drawers)
+			{
+				I.RecordSpriteFrame("battle", *Battle->Vram, Drawer, Battle->Drawers[Drawer].BlendKey, Parts, nullptr, nullptr);
+			}
+			return;
+		}
+		I.RecordedBattleStep = -1;
+		const FFieldProgram* Running = I.Field();
+		const FFieldFrame* Frame = I.Frame();
+		if (Running == nullptr || Frame == nullptr || !Frame->bSceneDrawn || static_cast<long long>(Frame->Tick) == I.RecordedFieldTick)
+		{
+			return;
+		}
+		// A frame of the map before (BuildWorld's test): its parts' texels are no longer in VRAM.
+		const FFieldScene& Scene = Running->Drawing().Scene();
+		if (Frame->Scenery.Polygons.size() != Scene.Polygons.size() || Frame->Scenery.Objects.size() != Scene.Objects.size())
+		{
+			return;
+		}
+		I.RecordedFieldTick = Frame->Tick;
+		// Each character's sprite parts; a shadow (bOnFloor, BuildWorld's rule) left out.
+		std::map<uint16, std::vector<const FSpriteQuad*>> Characters;
+		for (const FFieldCharacterQuad& Quad : Frame->Quads)
+		{
+			if (Quad.Character < Frame->Characters.size() && !Frame->Characters[Quad.Character].bOnFloor)
+			{
+				Characters[Quad.Character].push_back(&Quad.Quad);
+			}
+		}
+		for (const auto& [Index, Parts] : Characters)
+		{
+			I.RecordSpriteFrame("field", Running->Drawing().Vram(), Index, Frame->Characters[Index].BlendKey, Parts, Running, &Frame->Characters[Index]);
+		}
+	}
+
+	void FSession::FImpl::RecordSpriteFrame(const char* Kind, const FVram& Vram, int Index, uint32 BlendKey, const std::vector<const FSpriteQuad*>& Parts,
+		const FFieldProgram* Running, const FFieldCharacterView* View)
+	{
+		++FrameRecord.Looked;
+		if (Parts.empty())
+		{
+			return;
+		}
+		// Each part's corners in the sprite's own space: as they are under the first part's matrix; a part of another
+		// anchor group (its own matrix: turned, moved) through its matrix and back through the first's (x and y).
+		const FGteMatrix& Base = Parts.front()->Matrix;
+		const float A = Base.M[0][0], B = Base.M[0][1], C = Base.M[1][0], D = Base.M[1][1];
+		const float Det = A * D - B * C;
+		struct FPart
+		{
+			FTexturePage Page;
+			FClutPosition Clut;
+			int FirstU = 0, FirstV = 0, Wide = 1, High = 1;
+			uint32 Palette = 0;
+			bool bOwnMatrix = false;
+			std::array<std::array<float, 2>, 4> Own{};
+			std::vector<uint8> Rgba;
+		};
+		std::vector<FPart> Data(Parts.size());
+		const uint32 Count = static_cast<uint32>(Parts.size());
+		uint64 Key = Fnv64(&Count, sizeof(Count));
+		for (std::size_t Number = 0; Number < Parts.size(); ++Number)
+		{
+			const FSpriteQuad& Quad = *Parts[Number];
+			FPart& Part = Data[Number];
+			Part.Page = FTexturePage::FromPortAttribute(Quad.TexturePage);
+			Part.Clut = FClutPosition::FromPortAttribute(Quad.Clut);
+			// The texels shown, first to last (a part's texels end one before U1 and V1: PushViewQuadAt's sprite rule).
+			Part.FirstU = std::min<int>(Quad.U0, Quad.U1);
+			Part.FirstV = std::min<int>(Quad.V0, Quad.V1);
+			Part.Wide = std::max(1, std::abs(Quad.U1 - Quad.U0));
+			Part.High = std::max(1, std::abs(Quad.V1 - Quad.V0));
+			Part.Rgba.reserve(static_cast<std::size_t>(Part.Wide * Part.High * 4));
+			for (int V = Part.FirstV; V < Part.FirstV + Part.High; ++V)
+			{
+				for (int U = Part.FirstU; U < Part.FirstU + Part.Wide; ++U)
+				{
+					const uint16 Colour = TexelColor(Vram, Part.Page, Part.Clut, U, V);
+					Part.Rgba.push_back(static_cast<uint8>((Colour & 31) * 255 / 31));
+					Part.Rgba.push_back(static_cast<uint8>((Colour >> 5 & 31) * 255 / 31));
+					Part.Rgba.push_back(static_cast<uint8>((Colour >> 10 & 31) * 255 / 31));
+					Part.Rgba.push_back(Colour == 0 ? 0 : 255);
+				}
+			}
+			Part.bOwnMatrix = Quad.Matrix.M != Base.M || Quad.Matrix.T != Base.T;
+			for (std::size_t Corner = 0; Corner < 4; ++Corner)
+			{
+				Part.Own[Corner] = {static_cast<float>(Quad.Corners[Corner][0]), static_cast<float>(Quad.Corners[Corner][1])};
+				if (Part.bOwnMatrix && std::abs(Det) > 1.0f)
+				{
+					const std::array<float, 3> At = ViewPoint(Quad.Matrix, Quad.Corners[Corner]);
+					const float X = (At[0] - static_cast<float>(Base.T[0])) * static_cast<float>(FGteMatrix::One);
+					const float Y = (At[1] - static_cast<float>(Base.T[1])) * static_cast<float>(FGteMatrix::One);
+					Part.Own[Corner] = {(D * X - B * Y) / Det, (A * Y - C * X) / Det};
+				}
+			}
+			// The key: the corners from the first part's first corner (half units), the texels' size and the texels.
+			std::array<int32, 10> Shape{};
+			for (std::size_t Corner = 0; Corner < 4; ++Corner)
+			{
+				Shape[Corner * 2] = static_cast<int32>(std::lround((Part.Own[Corner][0] - Data[0].Own[0][0]) * 2.0f));
+				Shape[Corner * 2 + 1] = static_cast<int32>(std::lround((Part.Own[Corner][1] - Data[0].Own[0][1]) * 2.0f));
+			}
+			Shape[8] = (Quad.U1 - Quad.U0) * 65536 + (Quad.V1 - Quad.V0);
+			Shape[9] = Part.Wide * 65536 + Part.High;
+			Key = Fnv64(Shape.data(), sizeof(Shape), Key);
+			Key = Fnv64(Part.Rgba.data(), Part.Rgba.size(), Key);
+		}
+		if (!FrameRecord.Seen.insert(Key).second)
+		{
+			return;
+		}
+		++FrameRecord.Written;
+		static const char Digits[] = "0123456789abcdef";
+		const auto Escaped = [](const std::string& Text)
+		{
+			std::string Out;
+			for (const char Character : Text)
+			{
+				if (Character == '"' || Character == '\\')
+				{
+					Out += '\\';
+				}
+				Out += static_cast<unsigned char>(Character) < 32 ? ' ' : Character;
+			}
+			return Out;
+		};
+		char Text[512];
+		std::string Line;
+		std::snprintf(Text, sizeof(Text), "{\"key\":\"%016llx\",\"kind\":\"%s\",\"where\":\"%s\",\"frame\":%lld,", static_cast<unsigned long long>(Key), Kind,
+			Escaped(PaletteWhere()).c_str(), FramesAfter);
+		Line += Text;
+		if (View != nullptr)
+		{
+			std::snprintf(Text, sizeof(Text), "\"character\":%d,\"actor\":%u,\"pass\":%u,\"clip\":%d,\"who\":\"%s\",", Index, BlendKey >> 3, BlendKey & 7,
+				static_cast<int>(View->Clip), Escaped(SpriteWho(*Running, *View)).c_str());
+		}
+		else
+		{
+			std::snprintf(Text, sizeof(Text), "\"drawer\":%d,", Index);
+		}
+		Line += Text;
+		std::snprintf(Text, sizeof(Text), "\"blend_key\":%u,\"matrix\":[%d,%d,%d,%d,%d,%d,%d,%d,%d],\"palettes\":[", BlendKey, Base.M[0][0], Base.M[0][1],
+			Base.M[0][2], Base.M[1][0], Base.M[1][1], Base.M[1][2], Base.M[2][0], Base.M[2][1], Base.M[2][2]);
+		Line += Text;
+		// The palettes' CRCs (the CLUT's 16 or 256 colours, RegionAlias's Palette), each once.
+		std::vector<uint32> Palettes;
+		for (FPart& Part : Data)
+		{
+			const int Per = TexelsPerUnit(Part.Page.Depth);
+			std::vector<uint16> Colours(Per == 4 ? 16 : Per == 2 ? 256 : 0);
+			for (std::size_t Colour = 0; Colour < Colours.size(); ++Colour)
+			{
+				Colours[Colour] = Vram.TexelAt(Part.Clut.X + static_cast<int>(Colour), Part.Clut.Y);
+			}
+			Part.Palette = Colours.empty() ? 0u : Crc32OfUnits(Colours);
+			if (std::find(Palettes.begin(), Palettes.end(), Part.Palette) == Palettes.end())
+			{
+				std::snprintf(Text, sizeof(Text), "%s\"%08x\"", Palettes.empty() ? "" : ",", Part.Palette);
+				Line += Text;
+				Palettes.push_back(Part.Palette);
+			}
+		}
+		Line += "],\"parts\":[";
+		for (std::size_t Number = 0; Number < Parts.size(); ++Number)
+		{
+			const FSpriteQuad& Quad = *Parts[Number];
+			const FPart& Part = Data[Number];
+			const auto& Q = Quad.Corners;
+			std::snprintf(Text, sizeof(Text),
+				"%s{\"corners\":[[%d,%d],[%d,%d],[%d,%d],[%d,%d]],\"own\":[[%.2f,%.2f],[%.2f,%.2f],[%.2f,%.2f],[%.2f,%.2f]],\"own_matrix\":%d,"
+				"\"u0\":%d,\"u1\":%d,\"v0\":%d,\"v1\":%d,\"cell_v0\":%d,\"cell_v1\":%d,\"page\":[%d,%d],\"depth\":%d,\"page_blend\":%d,\"clut\":[%d,%d],"
+				"\"code\":\"%08x\",\"raw\":%d,\"semi\":%d,\"ot\":%d,\"palette\":\"%08x\",\"names\":[",
+				Number == 0 ? "" : ",", Q[0][0], Q[0][1], Q[1][0], Q[1][1], Q[2][0], Q[2][1], Q[3][0], Q[3][1], Part.Own[0][0], Part.Own[0][1], Part.Own[1][0],
+				Part.Own[1][1], Part.Own[2][0], Part.Own[2][1], Part.Own[3][0], Part.Own[3][1], Part.bOwnMatrix ? 1 : 0, Quad.U0, Quad.U1, Quad.V0, Quad.V1,
+				Quad.CellV0, Quad.CellV1, Part.Page.X, Part.Page.Y, static_cast<int>(Part.Page.Depth), static_cast<int>(Part.Page.Blend), Part.Clut.X,
+				Part.Clut.Y, Quad.ColorCode, static_cast<int>(Quad.ColorCode >> 24 & 1), static_cast<int>(Quad.ColorCode >> 25 & 1), Quad.OtIndex,
+				Part.Palette);
+			Line += Text;
+			// The Beetle names of the uploads under the texels (the frame report's), console rows only.
+			if (Part.Page.Y < FVram::Height)
+			{
+				bool bFirst = true;
+				for (const FBeetleTexturePart& Upload : PartsUnder(Vram, Part.Page, Part.Clut, Part.FirstU, Part.FirstV, Part.Wide, Part.High))
+				{
+					Line += (bFirst ? "\"" : ",\"") + BeetleTextureFileName({Upload.Upload, Upload.Palette}) + "\"";
+					bFirst = false;
+				}
+			}
+			std::snprintf(Text, sizeof(Text), "],\"tu\":%d,\"tv\":%d,\"w\":%d,\"h\":%d,\"texels\":\"", Part.FirstU, Part.FirstV, Part.Wide, Part.High);
+			Line += Text;
+			Line.reserve(Line.size() + Part.Rgba.size() * 2 + 8);
+			for (const uint8 Byte : Part.Rgba)
+			{
+				Line += Digits[Byte >> 4];
+				Line += Digits[Byte & 15];
+			}
+			Line += "\"}";
+		}
+		Line += "]}\n";
+		std::fwrite(Line.data(), 1, Line.size(), FrameRecord.File);
+		std::fflush(FrameRecord.File);
 	}
 
 	namespace
@@ -7525,6 +10079,14 @@ namespace Xeno
 		Info.MapLoads = I.SceneGeneration;
 		Info.SpritePieces = I.SpritePieces;
 		Info.SpriteHd = I.SpriteHd;
+		Info.WholeFrames = I.WholeFramesDrawn;
+		Info.GroundDrawn = I.GroundDrawn;
+		Info.GroundCutOut = I.GroundCutOut;
+		Info.WorldChartDrawn = I.WorldCharts.Drawn;
+		Info.WorldChartDynamic = I.WorldCharts.Dynamic;
+		Info.WorldChartFailed = I.WorldCharts.Failed;
+		Info.WorldChartWaiting = I.WorldCharts.Waiting;
+		Info.WorldChartSmooth = I.WorldCharts.Smooth;
 		Info.SpritePartial = I.SpritePartial;
 		Info.SpriteVram = I.SpriteVram;
 		Info.SpriteNoUpload = I.SpriteNoUpload;
@@ -7574,7 +10136,9 @@ namespace Xeno
 		Info.MoviePicture = I.MovieShown ? I.MovieRevision : 0;
 		Info.MovieDisc = I.MovieShown ? I.MovieDisc : 0;
 		Info.MovieNumber = I.MovieShown ? I.MovieNumber : -1;
-		// The disc in the drive as the movie started, the one its sectors are read from (FGameSession::MovieDisc).
+		Info.MovieSubtitle = I.MovieShown && I.MovieSubtitle ? I.MovieSubtitleRevision : 0;
+		// The disc in the drive as the movie started, which keys the display's replacements; its sectors are read from the
+		// voice disc of that number where the session holds one (SetVoices, FGameSession::MovieDisc), from this disc otherwise.
 		Info.MovieSource = I.MovieShown ? I.IdOfDisc(I.MovieDisc - 1) : std::string();
 		if (I.Session)
 		{
@@ -8206,12 +10770,63 @@ namespace Xeno
 			}
 		} BlendedCount{Out, I.WorldBlended};
 		FCollector Into(Out, false);
+		// XENO_GROUND_DUMP (FGroundDump): the lines noted so far (the unstable ones left out) and their pages, once the pages
+		// are all loaded, at most every 120 frames; a line to stderr at each write.
+		const auto WriteGroundDump = [&I, this]()
+		{
+			if (I.GroundDump.Folder.empty() || I.GroundDump.Lines.empty() || I.FramesAfter - I.GroundDump.WrittenAt < 120
+				|| !std::all_of(I.GroundDump.Pages.begin(), I.GroundDump.Pages.end(), [&I](const std::string& Key) { return I.IsReady(Key); }))
+			{
+				return;
+			}
+			I.GroundDump.WrittenAt = I.FramesAfter;
+			const std::filesystem::path Folder = I.GroundDump.Sub.empty() ? std::filesystem::path(I.GroundDump.Folder)
+																		   : std::filesystem::path(I.GroundDump.Folder) / I.GroundDump.Sub;
+			std::error_code Made;
+			std::filesystem::create_directories(Folder, Made);
+			if (std::FILE* File = std::fopen((Folder / "ground.jsonl").string().c_str(), "wb"))
+			{
+				for (const auto& [Polygon, Line] : I.GroundDump.Lines)
+				{
+					if (!I.GroundDump.Unstable.contains(Polygon))
+					{
+						std::fprintf(File, "%s\n", Line.c_str());
+					}
+				}
+				std::fclose(File);
+			}
+			for (const std::string& Key : I.GroundDump.Pages)
+			{
+				// A page is written once (its key names its pictures' state): building and writing them all at every
+				// dump held the game for seconds on a slow disc.
+				std::string Name = Key;
+				std::replace(Name.begin(), Name.end(), ':', '_');
+				if (!I.GroundDump.PagesWritten.insert((Folder / Name).string()).second)
+				{
+					continue;
+				}
+				int Side = 0;
+				const std::vector<uint8_t> Rgba = BuildPage(PageJob(Key), I.Reader, Side);
+				if (std::FILE* File = std::fopen((Folder / (Name + "_" + std::to_string(Side) + ".rgba")).string().c_str(), "wb"))
+				{
+					std::fwrite(Rgba.data(), 1, Rgba.size(), File);
+					std::fclose(File);
+				}
+			}
+			++I.GroundDump.Writes;
+			std::fprintf(stderr, "ground dump: %s write %d: %zu polygons, %zu unstable, %zu pages\n", I.GroundDump.Sub.c_str(), I.GroundDump.Writes,
+				I.GroundDump.Lines.size(), I.GroundDump.Unstable.size(), I.GroundDump.Pages.size());
+			std::fflush(stderr);
+		};
 		I.HdUpload = I.HdRect = I.HdSplit = I.FromVram = 0;
 		I.HdBeyond = I.SpriteBeyond = I.KindsPlainDrawn = I.BattleGlyphs = I.KindsRimDrawn = I.KindsRimTexels = I.KindsRimScenery = 0;
-		I.SpritePieces = I.SpriteHd = I.SpritePartial = I.SpriteVram = I.SpriteNoUpload = I.SpriteAllInPack = I.SpriteSplitGaps = 0;
+		I.SpritePieces = I.SpriteHd = I.SpritePartial = I.SpriteVram = I.SpriteNoUpload = I.SpriteAllInPack = I.SpriteSplitGaps = I.WholeFramesDrawn = 0;
 		I.SpriteWaiting = 0;
 		I.SpritePadded = 0;
 		I.SceneryHd = I.SceneryVram = I.SceneryHdMixed = I.SceneryLaid = I.SceneryUnjoined = I.SceneryShadowOnly = 0;
+		I.GroundDrawn = 0;
+		I.GroundCutOut = 0;
+		I.WorldCharts.Drawn = I.WorldCharts.Dynamic = I.WorldCharts.Failed = I.WorldCharts.Waiting = I.WorldCharts.Smooth = I.WorldCharts.Borrowed = 0;
 		I.Waiting = 0;
 		I.FrameHits.clear();
 		I.PageStates.clear();
@@ -8226,6 +10841,14 @@ namespace Xeno
 				I.AddBattleLink(Into, *Battle, *Battle->Vram, Battle->Order[Index]);
 			}
 			I.EndBattleDrawing();
+			if (I.GroundDump.FieldScene != -1)
+			{
+				// The lines noted so far are a field map's: a battle's dump starts empty.
+				I.GroundDump.FieldScene = -1;
+				I.GroundDump.Clear();
+				I.GroundDump.Sub.clear();
+			}
+			WriteGroundDump();
 			return;
 		}
 		if (const FWorldMapProgram* Map = I.WorldMap())
@@ -8236,7 +10859,17 @@ namespace Xeno
 			if (Latest != nullptr && (I.RunningMenu() != nullptr || Map->ScreenFade().Picture != FWorldMapScreenFade::EPicture::ScreenBefore))
 			{
 				I.FollowScene();
+				if (!I.WorldCharts.Root.empty())
+				{
+					I.FollowWorldCharts(*Map, *Latest);
+				}
 				I.AddMapScene(Into, Map->Drawing().Vram(), *Latest);
+				// Only the world map's own frame: the arena draws by the same path, and the terrain may be gone by then.
+				I.WorldCharts.Terrain = nullptr;
+			}
+			if (!I.WorldDump.Folder.empty() && Latest != nullptr)
+			{
+				I.DumpWorldGround(*this, *Map);
 			}
 			return;
 		}
@@ -8377,6 +11010,62 @@ namespace Xeno
 		{
 			LayScenery(Scenery.DrawOrder, Placed, PlacedCount, LaidScale);
 		}
+		// The ground drawn whole (XENO_GROUND) and lit (08.12.2026): with each polygon's own face normal the light steps at
+		// every polygon edge of a floor that is not flat - thin lines across a chart whose picture runs on unbroken. Each
+		// corner of a chart's polygon takes the mean of the faces meeting at its place (the drawn polygons sharing the
+		// place in view space) that lie within SmoothCrease of its own face, sides aligned; a crease (a wall on a floor)
+		// stays sharp.
+		std::unordered_map<uint64, std::vector<std::array<float, 3>>> FacesAt;
+		const auto PlaceKey = [](const std::array<float, 3>& At) {
+			const auto Step = [](float Value) { return static_cast<uint64>(static_cast<int64>(std::llround(Value * 64.0f)) & 0x1FFFFF); };
+			return Step(At[0]) | Step(At[1]) << 21 | Step(At[2]) << 42;
+		};
+		const auto PlacedNormal = [&Placed](std::size_t Number) {
+			FCorner A, B, C;
+			A.Pos = ToGodot(Placed[Number][0]);
+			B.Pos = ToGodot(Placed[Number][1]);
+			C.Pos = ToGodot(Placed[Number][2]);
+			return FaceNormal(A, B, C);
+		};
+		// Each corner's normal: the mean of the faces at its place within SmoothCrease of the polygon's own.
+		const auto SmoothedNormals = [&](std::size_t Number, std::size_t Count) {
+			std::array<std::array<float, 3>, 4> Smooth{};
+			const std::array<float, 3> Own = PlacedNormal(Number);
+			for (std::size_t Corner = 0; Corner < Count; ++Corner)
+			{
+				std::array<float, 3> Sum{};
+				const auto Found = FacesAt.find(PlaceKey(Placed[Number][Corner]));
+				for (const std::array<float, 3>& Face : Found != FacesAt.end() ? Found->second : std::vector<std::array<float, 3>>{Own})
+				{
+					const float Along = Face[0] * Own[0] + Face[1] * Own[1] + Face[2] * Own[2];
+					if (std::abs(Along) >= SmoothCrease)
+					{
+						const float Side = Along < 0.0f ? -1.0f : 1.0f;
+						for (std::size_t Axis = 0; Axis < 3; ++Axis)
+						{
+							Sum[Axis] += Side * Face[Axis];
+						}
+					}
+				}
+				const float Length = std::sqrt(Sum[0] * Sum[0] + Sum[1] * Sum[1] + Sum[2] * Sum[2]);
+				Smooth[Corner] = Length > 1e-6f ? std::array<float, 3>{Sum[0] / Length, Sum[1] / Length, Sum[2] / Length} : Own;
+			}
+			return Smooth;
+		};
+		if (!I.Grounds.Parts.empty())
+		{
+			for (std::size_t Number = 0; Number < Scene.Polygons.size(); ++Number)
+			{
+				if (PlacedCount[Number] >= 3)
+				{
+					const std::array<float, 3> Normal = PlacedNormal(Number);
+					for (uint32 Corner = 0; Corner < PlacedCount[Number]; ++Corner)
+					{
+						FacesAt[PlaceKey(Placed[Number][Corner])].push_back(Normal);
+					}
+				}
+			}
+		}
 		for (std::size_t Number = 0; Number < Scene.Polygons.size(); ++Number)
 		{
 			const FFieldPolygonView& View = Scenery.Polygons[Number];
@@ -8421,7 +11110,58 @@ namespace Xeno
 			{
 				I.Report->Who = "scenery object " + std::to_string(Polygon.Object);
 			}
-			I.PushScenery(Into, Vram, Corners, Traits.Corners, Look, Traits.bTextured, Polygon.Page, Polygon.Clut, Blend);
+			// The ground drawn whole (XENO_GROUND, FGrounds; the field's 07.12.2026): an opaque textured polygon of a chart is
+			// drawn from the chart's picture at its corners' places in the part's own space (as built: a MIMe's moved
+			// vertices keep their texels), while its page is in the state the chart was built from.
+			bool bFromChart = false;
+			if (Traits.bTextured && !bSemi && !I.Grounds.Parts.empty() && I.Options.bHd && !I.Pack.empty())
+			{
+				const auto* Ground = I.FindGroundOf(I.FieldShape(Part), FImpl::FieldGroundSlot, 0, static_cast<int>(Polygon.Primitive), Vram, Polygon.Page, Polygon.Clut);
+				if (Ground != nullptr)
+				{
+					std::array<std::array<float, 2>, 4> Texels{};
+					for (std::size_t Corner = 0; Corner < Traits.Corners; ++Corner)
+					{
+						Texels[Corner] = {static_cast<float>(Primitive.Uvs[Corner].U), static_cast<float>(Primitive.Uvs[Corner].V)};
+					}
+					if (I.TexelsCutOut(Vram, Polygon.Page, Polygon.Clut, Texels, static_cast<int>(Traits.Corners)))
+					{
+						++I.GroundCutOut;
+						Ground = nullptr;
+					}
+				}
+				if (Ground != nullptr && I.IsReady(Ground->Picture))
+				{
+					for (std::size_t Corner = 0; Corner < Traits.Corners; ++Corner)
+					{
+						const FGteVector& AsBuilt = Part.Vertices[Primitive.Vertices[Corner]];
+						Corners[Corner].U = (static_cast<float>(AsBuilt[static_cast<std::size_t>(Ground->AxisU)]) - Ground->X0) * Ground->Density / Ground->Width;
+						Corners[Corner].V = (static_cast<float>(AsBuilt[static_cast<std::size_t>(Ground->AxisV)]) - Ground->Z0) * Ground->Density / Ground->Height;
+					}
+					FLook OnCanvas = Look;
+					OnCanvas.Clamp = {0.0f, 0.0f, 1.0f, 1.0f};
+					static const bool bFacets = std::getenv("XENO_GROUND_FACETS") != nullptr;
+					const std::array<std::array<float, 3>, 4> Smooth = SmoothedNormals(Number, Traits.Corners);
+					PushPrimitive(Into.Get(EBlend::Opaque, Ground->Picture), Corners, static_cast<int>(Traits.Corners), OnCanvas, nullptr, bFacets ? nullptr : &Smooth);
+					++I.SceneryHd;
+					++I.GroundDrawn;
+					bFromChart = true;
+					if (I.Report != nullptr)
+					{
+						I.DumpPath = "chart " + Ground->Picture;
+					}
+				}
+			}
+			if (!bFromChart)
+			{
+				// A polygon of a part that has ground charts but drawn from its page (a cut-out, a polygon left out of the
+				// charts): its corners' normals smoothed as the charts' are, so no step of light shows along its edges.
+				static const bool bFacets = std::getenv("XENO_GROUND_FACETS") != nullptr;
+				const bool bSmooth = !bFacets && Traits.bTextured && !I.Grounds.Parts.empty() && PlacedCount[Number] >= 3
+					&& I.Grounds.Parts.contains(std::make_tuple(I.FieldShape(Part), FImpl::FieldGroundSlot, 0));
+				const std::array<std::array<float, 3>, 4> Smooth = bSmooth ? SmoothedNormals(Number, Traits.Corners) : std::array<std::array<float, 3>, 4>{};
+				I.PushScenery(Into, Vram, Corners, Traits.Corners, Look, Traits.bTextured, Polygon.Page, Polygon.Clut, Blend, bSmooth ? &Smooth : nullptr);
+			}
 			if (I.Report != nullptr)
 			{
 				// A frame report's line per polygon: where the PS1 draws it (its place in the GPU's order, its ordering-table
@@ -8453,6 +11193,65 @@ namespace Xeno
 				}
 				I.Dump(" -> %s\n", I.DumpPath.c_str());
 			}
+		}
+
+		// XENO_GROUND_DUMP on the field (07.12.2026): every textured opaque polygon of the map's scene, drawn this frame or
+		// not, noted each frame (a page whose pictures change marks its polygons unstable), into <folder>/map<N>.
+		if (!I.GroundDump.Folder.empty() && !I.Tour.bOn)
+		{
+			if (I.GroundDump.FieldScene != I.SceneGeneration)
+			{
+				I.GroundDump.FieldScene = I.SceneGeneration;
+				I.GroundDump.Clear();
+				I.GroundDump.FieldMap = static_cast<int>(Field->Runtime().Context().RunningMap);
+				I.GroundDump.Sub = "map" + std::to_string(I.GroundDump.FieldMap);
+			}
+			// XENO_GROUND_WHY=1 (for checks): every 300 frames, why the scene's polygons are or are not noted for the dump.
+			static const bool bWhy = std::getenv("XENO_GROUND_WHY") != nullptr;
+			std::array<int, 6> Why{};
+			for (const FFieldScenePolygon& Polygon : Scene.Polygons)
+			{
+				const FMdlPart& Part = Scene.PartOf(Scene.Objects[Polygon.Object]);
+				const FMdlPrimitive& Primitive = Part.Primitives[Polygon.Primitive];
+				const FMdlPrimitiveTraits& Traits = Primitive.Traits();
+				if (!Traits.bTextured || (Polygon.Packet.Code & 2) != 0)
+				{
+					++Why[Traits.bTextured ? 1 : 0];
+					continue;
+				}
+				std::array<std::array<float, 2>, 4> Texels{};
+				for (std::size_t Corner = 0; Corner < Traits.Corners; ++Corner)
+				{
+					Texels[Corner] = {static_cast<float>(Primitive.Uvs[Corner].U), static_cast<float>(Primitive.Uvs[Corner].V)};
+				}
+				if (bWhy)
+				{
+					const uint32 View = PackTextureView(Polygon.Page, Polygon.Clut);
+					if (I.Pack.empty() || Polygon.Page.Y >= FVram::Height || I.PageState(Vram, View) == 0)
+					{
+						++Why[2];
+					}
+					else if (I.TexelsCutOut(Vram, Polygon.Page, Polygon.Clut, Texels, static_cast<int>(Traits.Corners)))
+					{
+						++Why[3];
+					}
+					else
+					{
+						++Why[4];
+					}
+				}
+				I.NoteGround(Vram, Part, Primitive, I.FieldShape(Part), FImpl::FieldGroundSlot, 0, static_cast<int>(Polygon.Primitive), static_cast<int>(Traits.Corners), Texels,
+					Polygon.Page, Polygon.Clut);
+			}
+			if (bWhy && I.FramesAfter % 300 == 0)
+			{
+				const int Ready = static_cast<int>(std::count_if(I.GroundDump.Pages.begin(), I.GroundDump.Pages.end(), [&I](const std::string& Key) { return I.IsReady(Key); }));
+				std::fprintf(stderr, "ground why: map %d: polygons %zu untextured %d semi-transparent %d no pictures %d cut-out %d noted %d; lines %zu unstable %zu pages %zu ready %d writes %d\n",
+					I.GroundDump.FieldMap, Scene.Polygons.size(), Why[0], Why[1], Why[2], Why[3], Why[4], I.GroundDump.Lines.size(), I.GroundDump.Unstable.size(),
+					I.GroundDump.Pages.size(), Ready, I.GroundDump.Writes);
+				std::fflush(stderr);
+			}
+			WriteGroundDump();
 		}
 
 		// Shadow casters (the port's, not the PS1's): the scene's opaque polygons the original leaves undrawn this frame
@@ -8551,9 +11350,93 @@ namespace Xeno
 				}
 			}
 		}
+		// Whole frames (XENO_WHOLE_FRAMES, WholeFrameSignature): a character whose frame has one is drawn as that picture
+		// where its first piece is drawn, its pieces not; one cut by a wading line, half-transparent, or whose picture is
+		// still loading, from its pieces.
+		std::vector<const FWholeFrame*> Whole(Frame->Characters.size(), nullptr);
+		std::vector<float> WholeUnit(Frame->Characters.size(), 0.0f);
+		if (!WholeFrames.Frames.empty() && I.Options.bHd && I.Options.bHdSprites)
+		{
+			std::vector<std::vector<const FSpriteQuad*>> Parts(Frame->Characters.size());
+			std::vector<bool> bPlain(Frame->Characters.size(), true);
+			for (const FFieldCharacterQuad& Character : Frame->Quads)
+			{
+				if (Character.Character < Frame->Characters.size())
+				{
+					Parts[Character.Character].push_back(&Character.Quad);
+					bPlain[Character.Character] = bPlain[Character.Character] && (Character.Quad.ColorCode >> 25 & 1) == 0;
+				}
+			}
+			for (std::size_t Index = 0; Index < Parts.size(); ++Index)
+			{
+				const FFieldCharacterView& View = Frame->Characters[Index];
+				if (Parts[Index].empty() || View.bOnFloor || View.Clip != ESpriteClip::None || !bPlain[Index])
+				{
+					continue;
+				}
+				Whole[Index] = I.FindWholeFrame(Vram, Parts[Index], WholeUnit[Index], [&] { return I.SpriteWho(*Field, View); });
+			}
+		}
+		std::vector<bool> WholeDrawn(Frame->Characters.size(), false);
 		for (std::size_t Number = 0; Number < QuadCount; ++Number)
 		{
 			const FFieldCharacterQuad& Character = Frame->Quads[Number];
+			if (Character.Character < Whole.size() && Whole[Character.Character] != nullptr)
+			{
+				const std::size_t Index = Character.Character;
+				const FWholeFrame& Picture = *Whole[Index];
+				++I.SpritePieces;
+				++I.SpriteHd;
+				if (WholeDrawn[Index])
+				{
+					continue;
+				}
+				WholeDrawn[Index] = true;
+				// The picture's rectangle in the sprite's own units, through its matrix (ViewPoint's, in floats), as near as
+				// its first piece; its corners as a piece's: top left, top right, bottom left, bottom right.
+				const FSpriteQuad& First = Character.Quad;
+				const float Unit = WholeUnit[Index];
+				const float Z = static_cast<float>(First.Corners[0][2]);
+				const float Nearer = 0.97f - 1e-5f * static_cast<float>(QuadCount - Number);
+				std::array<FCorner, 4> Quad{};
+				for (std::size_t Corner = 0; Corner < 4; ++Corner)
+				{
+					const float X = static_cast<float>((Corner & 1) != 0 ? Picture.X1 : Picture.X0) * Unit;
+					const float Y = static_cast<float>((Corner & 2) != 0 ? Picture.Y1 : Picture.Y0) * Unit;
+					std::array<float, 3> At{};
+					for (std::size_t Row = 0; Row < 3; ++Row)
+					{
+						At[Row] = (static_cast<float>(First.Matrix.M[Row][0]) * X + static_cast<float>(First.Matrix.M[Row][1]) * Y
+							+ static_cast<float>(First.Matrix.M[Row][2]) * Z) / static_cast<float>(FGteMatrix::One) + static_cast<float>(First.Matrix.T[Row]);
+					}
+					Quad[Corner].Pos = ToGodot(At);
+					for (float& Axis : Quad[Corner].Pos)
+					{
+						Axis *= Nearer;
+					}
+					Quad[Corner].Color = {static_cast<uint8_t>(First.ColorCode), static_cast<uint8_t>(First.ColorCode >> 8), static_cast<uint8_t>(First.ColorCode >> 16)};
+					Quad[Corner].U = ((Corner & 1) != 0) != Picture.bMirror ? 1.0f : 0.0f;
+					Quad[Corner].V = (Corner & 2) != 0 ? 1.0f : 0.0f;
+				}
+				FLook Look;
+				SetPage(Look, FTexturePage::FromPortAttribute(First.TexturePage), FClutPosition::FromPortAttribute(First.Clut));
+				Look.Flags = (First.ColorCode >> 24 & 1) != 0 ? FlagRaw : 0.0f;
+				Look.Order = I.CurrentOrder;
+				Look.Clamp = {0.0f, 0.0f, 1.0f, 1.0f};
+				if (Feet[Index][3] > 0.0f)
+				{
+					Look.Area = Feet[Index];
+				}
+				static const std::array<float, 3> Facing{0.0f, 0.5f, 0.866f};
+				PushPrimitive(Into.Get(EBlend::Opaque, Picture.Picture), Quad, 4, Look, &Facing);
+				++I.WholeFramesDrawn;
+				if (I.Report != nullptr)
+				{
+					I.Report->Who = I.SpriteWho(*Field, Frame->Characters[Index]);
+					I.Dump("whole frame %s: %s%s\n", I.Report->Who.c_str(), Picture.Picture.c_str(), Picture.bMirror ? " mirrored" : "");
+				}
+				continue;
+			}
 			// XENO_ORDER=reverse flips which pieces lie on top, for comparisons.
 			static const bool bReverse = std::getenv("XENO_ORDER") != nullptr;
 			const float Nearer = 0.97f - 1e-5f * static_cast<float>(bReverse ? Number + 1 : QuadCount - Number);
@@ -8884,6 +11767,47 @@ namespace Xeno
 			Rgba[Pixel * 4 + 2] = Rgb[Pixel * 3 + 2];
 			Rgba[Pixel * 4 + 3] = 255;
 		}
+		// The subtitle line is not in it: it is its own layer (MovieSubtitleImage), over the replacement video too.
+		return true;
+	}
+
+	bool FSession::MovieSubtitleImage(std::vector<uint8_t>& Rgba, int& Width, int& Height) const
+	{
+		const FImpl& I = *Impl;
+		const FMovieSubtitlePicture* Line = I.MovieSubtitle.get();
+		if (Line == nullptr || !I.MovieShown || I.MovieShown->Width <= 0 || I.MovieShown->Height <= 0)
+		{
+			return false;
+		}
+		Width = I.MovieShown->Width;
+		Height = I.MovieShown->Height;
+		// Transparent (0, 0, 0, 0 is nothing over the picture, premultiplied), the line's pixels where it lies in the
+		// movie's picture: its colour already multiplied by its alpha (MovieSubtitles.h). (From thousandwheels-coder's patch,
+		// xenogears-hd issue 6, which blended it into the picture here.)
+		Rgba.assign(static_cast<std::size_t>(Width) * Height * 4, 0);
+		for (int32 Row = std::max<int32>(0, -Line->Y); Row < Line->Height && Line->Y + Row < Height; ++Row)
+		{
+			for (int32 Column = std::max<int32>(0, -Line->X); Column < Line->Width && Line->X + Column < Width; ++Column)
+			{
+				const uint8* From = &Line->Pixels[(static_cast<std::size_t>(Row) * Line->Width + Column) * 4];
+				std::memcpy(&Rgba[(static_cast<std::size_t>(Line->Y + Row) * Width + Line->X + Column) * 4], From, 4);
+			}
+		}
+		return true;
+	}
+
+	bool FSession::TestSubtitleLine(uint32_t MovieFrame, int Width, int Height, int& Line, int (&Rect)[4])
+	{
+		constexpr uint32_t Period = 60, First = 10, End = 50;
+		if (MovieFrame % Period < First || MovieFrame % Period >= End || Width <= 64 || Height < 48)
+		{
+			return false;
+		}
+		Line = static_cast<int>(MovieFrame / Period);
+		Rect[0] = 32;
+		Rect[1] = Height - 48;
+		Rect[2] = Width - 64;
+		Rect[3] = 32;
 		return true;
 	}
 

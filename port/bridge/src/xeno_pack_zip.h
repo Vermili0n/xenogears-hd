@@ -16,9 +16,11 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -142,11 +144,31 @@ namespace Xeno
 					continue;
 				}
 				std::string Base(Name, NameLength);
+				// The release's one zip (08.12.2026, tools/pack_all.py): the whole frames and the ground under folders of
+				// their own (xhd_frames/, xhd_ground/, xhd_world/), kept by their whole name (their files' names repeat
+				// from folder to folder), any kind of file; the pack's pictures by their file name as before.
+				const bool bOwn = Base.rfind(OwnPrefix, 0) == 0;
+				if (bOwn)
+				{
+					if (Method != 0 || (Flags & 1) != 0 || Packed != Size)
+					{
+						++Skipped;
+						continue;
+					}
+					Full.emplace(Base, FEntry{Local, Size});
+					const std::size_t Slash = Base.find_last_of('/');
+					for (std::size_t Dir = Slash; Dir != std::string::npos && Dir > 0; Dir = Base.find_last_of('/', Dir - 1))
+					{
+						Folders.insert(Base.substr(0, Dir));
+					}
+					continue;
+				}
 				if (const std::size_t Slash = Base.find_last_of("/\\"); Slash != std::string::npos)
 				{
 					Base.erase(0, Slash + 1);
 				}
-				if (!(EndsWith(Base, ".png") || EndsWith(Base, ".bc7")))
+				// .webp and .txt: the whole frames' archive (tools/pack_frames.py: p/<hash>.webp, index.txt, tables.txt).
+				if (!(EndsWith(Base, ".png") || EndsWith(Base, ".bc7") || EndsWith(Base, ".webp") || EndsWith(Base, ".txt")))
 				{
 					continue;
 				}
@@ -158,10 +180,10 @@ namespace Xeno
 				Entries.emplace(std::move(Base), FEntry{Local, Size});
 			}
 
-			if (Entries.empty())
+			if (Entries.empty() && Full.empty())
 			{
 				return Skipped > 0 ? "pack zip: its pictures are compressed or encrypted; make it with the Store method (tools/make_pack_zip.py): " + ZipPath
-								   : "pack zip: no picture (.png, .bc7) in it: " + ZipPath;
+								   : "pack zip: no picture (.png, .bc7, .webp) in it: " + ZipPath;
 			}
 			return {};
 		}
@@ -180,22 +202,52 @@ namespace Xeno
 			}
 		}
 
-		/** The bytes of a picture by its file name; false when it is not in the zip. Safe from several threads. */
+		/** The names under OwnPrefix start so (the whole frames' and the ground's folders in the release's one zip). */
+		static constexpr const char* OwnPrefix = "xhd_";
+
+		/** Whether a whole name (under OwnPrefix) is a file of the zip, or a folder of such files. */
+		bool HasFile(const std::string& Name) const { return Full.find(Name) != Full.end(); }
+		bool HasFolder(const std::string& Name) const { return Folders.find(Name) != Folders.end(); }
+
+		/** The folders right under a folder (whole names under OwnPrefix), in name order. */
+		std::vector<std::string> SubFolders(const std::string& Folder) const
+		{
+			std::vector<std::string> Out;
+			const std::string Start = Folder + "/";
+			for (auto At = Folders.lower_bound(Start); At != Folders.end() && At->rfind(Start, 0) == 0; ++At)
+			{
+				if (At->find('/', Start.size()) == std::string::npos)
+				{
+					Out.push_back(At->substr(Start.size()));
+				}
+			}
+			return Out;
+		}
+
+		/** The bytes of a picture by its file name (or a file under OwnPrefix by its whole name); false when it is not in the zip. Safe from several threads. */
 		bool Read(const std::string& Name, std::vector<uint8_t>& Out) const
 		{
-			const auto Found = Entries.find(Name);
-			if (Found == Entries.end())
+			const FEntry* Entry = nullptr;
+			if (const auto InFull = Full.find(Name); InFull != Full.end())
+			{
+				Entry = &InFull->second;
+			}
+			else if (const auto ByName = Entries.find(Name); ByName != Entries.end())
+			{
+				Entry = &ByName->second;
+			}
+			if (Entry == nullptr)
 			{
 				return false;
 			}
 			const std::lock_guard<std::mutex> Lock(FileLock);
 			uint8_t Head[30];
-			if (!ReadAt(Found->second.Header, Head, sizeof(Head)) || U32(Head) != 0x04034b50)
+			if (!ReadAt(Entry->Header, Head, sizeof(Head)) || U32(Head) != 0x04034b50)
 			{
 				return false;
 			}
-			const uint64_t Data = Found->second.Header + 30 + U16(Head + 26) + U16(Head + 28);
-			Out.resize(static_cast<std::size_t>(Found->second.Size));
+			const uint64_t Data = Entry->Header + 30 + U16(Head + 26) + U16(Head + 28);
+			Out.resize(static_cast<std::size_t>(Entry->Size));
 			return Out.empty() || ReadAt(Data, Out.data(), Out.size());
 		}
 
@@ -205,6 +257,8 @@ namespace Xeno
 			uint64_t Header = 0;
 			uint64_t Size = 0;
 		};
+		std::unordered_map<std::string, FEntry> Full;
+		std::set<std::string> Folders;
 
 		static uint16_t U16(const uint8_t* P) { return static_cast<uint16_t>(P[0] | P[1] << 8); }
 		static uint32_t U32(const uint8_t* P) { return static_cast<uint32_t>(U16(P)) | static_cast<uint32_t>(U16(P + 2)) << 16; }
@@ -278,30 +332,79 @@ namespace Xeno
 	 * A picture from a registered zip. bInZip says the path is under a zip (then a false result is a picture missing from
 	 * it, not a file to look for on the disk); it is false for every other path, which is left to the caller.
 	 */
-	inline bool ReadPackZipFile(const std::string& Path, std::vector<uint8_t>& Out, bool& bInZip)
+	/**
+	 * The registered zip a path lies in ("<zip file>/<name>", the name a picture's file name or a whole name under the
+	 * zip's own folders), and that name; null when the path is under none.
+	 */
+	inline std::shared_ptr<const FPackZip> PackZipOf(const std::string& Path, std::string& Name)
 	{
-		bInZip = false;
 		PackZipDetail::FRegistry& Registry = PackZipDetail::Registry();
 		if (!Registry.bAny)
 		{
-			return false;
+			return nullptr;
 		}
-		const std::size_t Slash = Path.find_last_of('/');
-		if (Slash == std::string::npos)
+		const std::lock_guard<std::mutex> Lock(Registry.Lock);
+		for (const auto& [ZipPath, Zip] : Registry.Zips)
 		{
-			return false;
-		}
-		std::shared_ptr<const FPackZip> Zip;
-		{
-			const std::lock_guard<std::mutex> Lock(Registry.Lock);
-			const auto Found = Registry.Zips.find(Path.substr(0, Slash));
-			if (Found == Registry.Zips.end())
+			if (Path.size() > ZipPath.size() + 1 && Path.compare(0, ZipPath.size(), ZipPath) == 0 && Path[ZipPath.size()] == '/')
 			{
-				return false;
+				Name = Path.substr(ZipPath.size() + 1);
+				return Zip;
 			}
-			Zip = Found->second;
 		}
-		bInZip = true;
-		return Zip->Read(Path.substr(Slash + 1), Out);
+		return nullptr;
+	}
+
+	/**
+	 * A picture from a registered zip. bInZip says the path is under a zip (then a false result is a picture missing from
+	 * it, not a file to look for on the disk); it is false for every other path, which is left to the caller.
+	 */
+	inline bool ReadPackZipFile(const std::string& Path, std::vector<uint8_t>& Out, bool& bInZip)
+	{
+		std::string Name;
+		const std::shared_ptr<const FPackZip> Zip = PackZipOf(Path, Name);
+		bInZip = Zip != nullptr;
+		return Zip != nullptr && Zip->Read(Name, Out);
+	}
+
+	/** Whether a path is a file under a registered zip's own folders (bInZip: the path is under a zip at all). */
+	inline bool PackZipHasFile(const std::string& Path, bool& bInZip)
+	{
+		std::string Name;
+		const std::shared_ptr<const FPackZip> Zip = PackZipOf(Path, Name);
+		bInZip = Zip != nullptr;
+		return Zip != nullptr && Zip->HasFile(Name);
+	}
+
+	/** The folders right under a folder of a registered zip's own folders; false when the path is under no zip. */
+	inline bool PackZipSubFolders(const std::string& Path, std::vector<std::string>& Out)
+	{
+		std::string Name;
+		const std::shared_ptr<const FPackZip> Zip = PackZipOf(Path, Name);
+		if (Zip == nullptr)
+		{
+			return false;
+		}
+		Out = Zip->SubFolders(Name);
+		return true;
+	}
+
+	/** A text file read whole from a registered zip or, a path under none, from the disk; false when it cannot be read. */
+	inline bool ReadPackText(const std::string& Path, std::string& Out)
+	{
+		std::vector<uint8_t> Data;
+		bool bInZip = false;
+		if (ReadPackZipFile(Path, Data, bInZip) || bInZip)
+		{
+			Out.assign(Data.begin(), Data.end());
+			return !Data.empty();
+		}
+		std::ifstream File(std::filesystem::u8path(Path), std::ios::binary);
+		if (!File)
+		{
+			return false;
+		}
+		Out.assign(std::istreambuf_iterator<char>(File), std::istreambuf_iterator<char>());
+		return true;
 	}
 }

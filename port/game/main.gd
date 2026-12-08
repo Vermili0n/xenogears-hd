@@ -16,12 +16,13 @@ extends Node3D
 ##   rus=<image> (lang=ru: the translation's image, games_ru/xenogears_rus_xz.CUE)  alias_index=<file>  movies=<folder>
 ##   (disc 2 is taken by the bridge where the game asks for it, found by content: the translation's disc 2 in the folder
 ##   of rus= and then in games=, the USA's in games=; while it is missing a line over the game says where, _follow_disc)
+##   voices=ja|en (with the translation: the movies' and battles' voices from the undub's discs or the USA's, where disc 2 is looked for)
 ##   sun=<energy> ambient=<energy>  dark=0|1|2 (F7's brightening of dark places: off, weak, stronger; else the player's
 ##   last choice, weak at first; scripted runs: weak unless given)
 ##   flash=2|1|0 (F8: the battle effects' full-screen flashes as in the game, weak, off; else the player's last choice, as
 ##   in the game at first; scripted runs: as in the game unless given)  flashlog=1 (for checks: a line whenever a battle
 ##   frame's fade layer changes)
-##   ff=<frames> script=<frames:buttons,...> shot=<png> log=1  sound=0  quit_after=<seconds>  states=<folder>  notes=1
+##   ff=<frames> ff_script=<frames:buttons,...> (played undrawn before the script) script=<frames:buttons,...> shot=<png> log=1  sound=0  quit_after=<seconds>  states=<folder>  notes=1
 ##   saves=<folder> (the game's own saves elsewhere than out/saves/game, for checks)
 ##   at=<seconds>:save|load|hold=<buttons>|snap,... (live play, for checks: F5 or F9 pressed, buttons held from then on,
 ##   the window's shot into shot_dir=<folder>, by default out/shots/live)
@@ -54,6 +55,8 @@ extends Node3D
 ## pack's own pictures (sprites, the 2D layer) are loaded on the frame that first draws them (hd_sync).
 ## The live game (no script, no shot) is heard unless sound=0; quit_after=<s> ends it after that long and prints one line
 ## (seconds, game frames, sound frames pushed, generator underruns). Scripted runs keep the sound unheard (deterministic).
+## paced=1 with a script: its frames at the game's own pace and heard, for recordings with the engine's Movie Maker
+## (Godot --write-movie <file>.avi --fixed-fps 60 ... -- paced=1 script=...; _play_paced says how).
 ## A script plays exactly one game frame per Godot frame, then saves the shot and quits; buttons are names joined
 ## by "+" (up, down, left, right, cross, circle, square, triangle, start, select, l1, r1, l2, r2) or "none", "~" after
 ## them taps them every other frame. A step can
@@ -71,6 +74,9 @@ extends Node3D
 ## core.cheat: money:N, exp:fei:N, level:fei:K, fill:party, deathblows:fei|party, gears, item:<list>:<id>:<count>, win, encounters:0) and
 ## @panel / @panel=<tab> (the panel shown or hidden, for shots), @ui=ru|en (the shell's language from then on, not kept);
 ## in at=: turbo<N>, panel, ui (the panel's language button pressed: the other language, kept).
+## Recordings of the Deathblows: a script's @auto=<heroes>[;calm=N][;report=N+N] plays a battle's turns (_start_auto),
+## battlelog=1 prints the party's command menu as it changes; with paced=1 paced_from= / paced_until= (game frames) record
+## a stretch of it (out/video/record_all.py).
 
 const PAD := {
 	"select": 0, "l3": 1, "r3": 2, "start": 3, "up": 4, "right": 5, "down": 6, "left": 7, "l2": 8, "r2": 9,
@@ -152,6 +158,24 @@ float picture_kind(vec2 at, vec4 bounds) {
 		}
 	}
 	return kind;
+}
+"""
+## The shaders' inset of a "page:" (after their hd uniform; from_page: the picture is one): the pack's pictures laid into a
+## texture page, a polygon's texels a rectangle of it. The pack's pictures are upscaled a whole upload at a time, so where
+## a polygon's texels end inside one (a tile's edge) the first line of HD texels leans to what lies beyond it, and the
+## polygon's edge, which the taps clamp to, showed it as a thin line of the neighbour's colour (light lines along the
+## ground's tiles). Measured on Lahan's pages (2319 polygons' rectangles): that line leans to the outside by about a
+## quarter at the median, the next one no more than the texture's own run. So the taps keep one HD texel further in, along
+## an axis the polygon spans at least 4 of the page's texels (16 HD): on a narrower one that line is more than a sixteenth
+## of it, and leaving it out flattened its shading (a pipe's face 1 texel tall lost its gradient). (The page's mip levels
+## also average a polygon's texels with its neighbours' near the edge; lowering the level there took the lines' lift on
+## Lahan from 9.6 to 6.7 of 255 more, but visibly sharpened bands inside polygons seen very obliquely: not done.)
+const PAGE_INSET := """
+uniform bool from_page = false;
+// The inset in HD texels along u and v, per polygon (worked out by the vertex shader: page_inset).
+varying flat vec2 inset;
+vec2 page_inset(vec4 bounds) {
+	return from_page ? step(vec2(16.0), abs(bounds.zw - bounds.xy) * vec2(textureSize(hd, 0))) : vec2(0.0);
 }
 """
 ## Which way the sunlight travels, in the game's world axes (y down): about 40 degrees up; with the game's usual camera,
@@ -282,6 +306,9 @@ var last_upload_usec := 0
 var screen_size := Vector2i(320, 224)
 ## The movie picture and the field's picture of the screen last taken into their textures.
 var movie_shown := -1
+## The subtitle line over the movie in its texture "movie_subtitle:" (info.movie_subtitle, 0: none shows): drawn over
+## the movie's picture or its replacement video with the movie's own mesh (_show_flat).
+var movie_subtitle_shown := 0
 var cover_taken := 0
 var lit := true
 var hd := true
@@ -337,7 +364,7 @@ const FLASH_NAMES := ["выкл", "слабо", "как в игре"]
 var flash_level := 2
 var flash_log := false
 var last_fade := PackedInt32Array()
-## buttonlog=<file> (for checks): each scripted game frame's buttons, written at the end as a script
+## buttonlog=<file> (for checks): each scripted game frame's buttons, @auto's included, written at the end as a script
 ## (_script_of) - the same frames replayed by any build of the shell, with @snap where wanted.
 var button_log := ""
 var buttons_run := PackedInt32Array()
@@ -347,6 +374,28 @@ var shaders := {}
 var materials := {}
 var textures := {}
 var page_loads := -1
+## The scenes' own pictures (07.12.2026): the ground's charts (XENO_GROUND) and the whole frames (XENO_WHOLE_FRAMES)
+## are large and many, each drawn in few scenes; kept for good they fill the video memory (a 4 GB card within some maps).
+## Each one's scene count (page_loads) when last drawn; one not drawn for SCENE_PICTURES_KEPT scenes is dropped at a new
+## scene, and the bridge asks for it again when it is needed (forget_texture).
+const SCENE_PICTURES_KEPT := 2
+var scene_picture_roots: Array[String] = []
+var scene_pictures := {}
+## The world map's ground charts (XENO_WORLD_GROUND, 08.12.2026): the world map is one scene however far one flies, so
+## its charts are dropped by the game frames since they were last drawn: one not drawn for WORLD_CHARTS_KEPT frames (20 s
+## at 30 frames a second; the drawn reach is 5 x 5 blocks, 9 x 9 at twice the reach) is dropped, and the bridge asks for
+## it again when it is needed. Their pictures carry mipmaps and no transparency (alpha_any off).
+const WORLD_CHARTS_KEPT := 600
+var world_ground_root := ""
+var world_charts := {}
+var world_charts_most := 0
+var world_charts_report_at := 0
+## chartsaniso=0 (for comparisons): the world map's charts sampled as other pictures are (trilinear), not anisotropic.
+var charts_anisotropic := true
+## gpu_ms=1: the GPU time per frame, summed until the next shot.
+var gpu_measure := false
+var gpu_ms_sum := 0.0
+var gpu_ms_frames := 0
 ## Live play: vertical blanks due and not yet run in a frame (the core's FTickClock counts them from real time).
 var vblanks_due := 0
 var script_steps: Array = []
@@ -382,9 +431,50 @@ var disc_note_of: Array = []
 var snaps := 0
 var snapping := false
 var log_frames := false
+var battle_log := false
+var last_turn := ""
+## @auto (_start_auto): on; the Deathblows left per party slot ([name, buttons]) and the heroes' names; the turn's phase,
+## frames in it, frames the ring has stood, the acting slot, the Deathblow being done, its next button, the buttons the
+## game had taken, a button being held (frames left, which); calm= and report= (frames).
+var auto_active := false
+var auto_queue := {}
+var auto_names := {}
+var auto_phase := ""
+var auto_count := 0
+var auto_calm_seen := 0
+var auto_actor := -1
+var auto_blow: Array = []
+var auto_index := 0
+var auto_taken := 0
+var auto_hold := 0
+var auto_hold_button := ""
+var auto_calm := 60
+var auto_report: Array = []
+## target= of @auto: the directions pressed in the attack mode to move the target cursor, those still to press this turn,
+## whether a turn was aimed, and the enemy (cheat state's enemy_hp index) the aimed turn hit (-1 not known yet).
+var auto_target := ""
+var auto_aim := ""
+var auto_aimed := false
+var auto_target_enemy := -1
+## The Deathblow buttons as the cheat state writes them (Weak, Strong, Fierce) and the frames between two presses.
+const AUTO_BUTTONS := {"W": "triangle", "S": "square", "F": "cross"}
+const AUTO_GAP := 12
+## target='s letters: the pad's directions (the game's own: world quarters, BattleTargets.cpp FindTargetInDirection).
+const AUTO_AIM := {"R": "right", "D": "down", "L": "left", "U": "up"}
 var frames_run := 0
 ## The heard sound (live play): the generator, its playback, its ring's room when empty, how far ahead the sound is made.
 var want_sound := false
+## paced=1: a script played at the game's own pace with its sound heard, for the engine's Movie Maker (_play_paced).
+var paced := false
+## The paced run's sound lead: two rendered frames of a 60 fps recording and a margin for the mixer's resampling, so the
+## sound is heard about a frame after the picture that made it (the live lead, 4 vertical blanks, would be 50 ms late).
+const PACED_LEAD_FRAMES := 2 * 735 + 64
+## paced_from= / paced_until= (game frames): the paced part of the script; before it the frames run undrawn, PACED_WARP a
+## rendered frame (warping), after it the run ends.
+const PACED_WARP := 400
+var paced_from := 0
+var paced_until := -1
+var warping := false
 var sound_player: AudioStreamPlayer
 var sound_playback: AudioStreamGeneratorPlayback
 var sound_room := 0
@@ -528,6 +618,15 @@ var title_shown := ""
 
 
 func _ready() -> void:
+	for variable in ["XENO_GROUND", "XENO_WHOLE_FRAMES"]:
+		# XENO_GROUND may give several folders separated by ';' (the bridge reads each).
+		for root in OS.get_environment(variable).replace("\\", "/").split(";", false):
+			if root.length() > 3:
+				scene_picture_roots.append(root)
+	charts_anisotropic = OS.get_cmdline_user_args().find("chartsaniso=0") < 0
+	var world_root := OS.get_environment("XENO_WORLD_GROUND").replace("\\", "/")
+	if world_root.length() > 3:
+		world_ground_root = world_root
 	var args := {}
 	for arg in OS.get_cmdline_user_args():
 		var pair := arg.split("=", true, 1)
@@ -557,6 +656,11 @@ func _ready() -> void:
 		if not FileAccess.file_exists(translation):
 			push_warning("xeno: no Russian disc at " + translation + ": the USA text plays")
 			translation = ""
+	# voices=ja|en: a translation's text with another disc's voices (the movies' and the battles'): the undub's Japanese or
+	# the USA's English, found where disc 2 is looked for (FSession::SetVoices); not found, the translation's own. A
+	# build of the bridge without set_voices plays as before.
+	if args.has("voices") and core.has_method("set_voices"):
+		core.set_voices(String(args["voices"]))
 	var error := core.open(games, translation)
 	print("xeno: language ", core.language())
 	_choose_ui(args, core.language())
@@ -570,6 +674,10 @@ func _ready() -> void:
 			hd = level > 0
 			hd_sprites = level == 2
 	lit = args.get("light", "1") == "1"
+	# gpu_ms=1 (for checks): the GPU's time per frame measured; its mean over the frames since the last shot printed with each shot.
+	if args.get("gpu_ms", "0") == "1":
+		gpu_measure = true
+		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	blob = args.get("blob", "1") == "1"
 	sprite_shadow_fix = args.get("spriteshadow", "1") != "0"
 	shadow_casters = clampi(int(args.get("shadowcasters", "1")), 0, 2)
@@ -626,6 +734,10 @@ func _ready() -> void:
 		# state=<file> map=<N> (for checks): that map entered from the loaded game's point of the story.
 		if error.is_empty() and args.has("map"):
 			error = core.enter_field_keeping(int(args["map"]))
+	elif error.is_empty() and args.has("worldmap"):
+		# worldmap=<story>:<scene>:<arrival> (for checks): the world map entered directly, as world_sweep enters it.
+		var parts := String(args["worldmap"]).split(":")
+		error = core.enter_world_map(int(parts[0]), int(parts[1]) if parts.size() > 1 else 1, int(parts[2]) if parts.size() > 2 else 0)
 	elif error.is_empty():
 		error = core.enter_field(int(args.get("map", "4")))
 	if not error.is_empty():
@@ -642,12 +754,25 @@ func _ready() -> void:
 		if not error.is_empty():
 			push_error("xeno: fast-forward frame %d: %s" % [frame, error])
 			break
+	# ff_script=<frames:buttons,...> (for recordings): those frames played the same way, undrawn and unheard, before the
+	# script (a long walk to a random battle not recorded; buttons as script= has them, no actions).
+	for step in String(args.get("ff_script", "")).split(",", false):
+		var part := step.split(":")
+		var held := _buttons_of(part[1] if part.size() > 1 else "none")
+		for frame in int(part[0]):
+			# "~" taps on the frames a script taps them (its step's frames left even).
+			var buttons := held & 0xFFFF if not (held & (1 << 16)) or (int(part[0]) - frame) % 2 == 0 else 0
+			error = core.step(buttons, 128, 128, false)
+			if not error.is_empty():
+				push_error("xeno: ff_script frame %d: %s" % [frame, error])
+				break
 	print("xeno: after fast-forward: ", core.info())
 	shot_path = args.get("shot", "")
 	shot_now = args.get("shot_now", "0") == "1"
 	# With a script: savestate=<file> saves the game as F5 does once the script has run (for checks).
 	save_state_path = _from_root(args["savestate"]) if args.has("savestate") else ""
 	log_frames = args.has("log")
+	battle_log = args.get("battlelog", "0") == "1"
 	hd_sync = args.get("hdsync", "1") != "0"
 	if args.has("hdlog"):
 		hd_log = FileAccess.open(_from_root(args["hdlog"]), FileAccess.WRITE)
@@ -797,7 +922,12 @@ func _ready() -> void:
 		var pair := timed.split(":")
 		live_actions.append([int(float(pair[0]) * 1e6), pair[1] if pair.size() > 1 else ""])
 	gap_report_usec = int(float(args.get("gap_ms", "0")) * 1000.0)
-	want_sound = script_steps.is_empty() and shot_path.is_empty() and args.get("sound", "1") != "0"
+	# paced=1 (recordings with the engine's Movie Maker, --write-movie): the script's frames run at the game's own pace
+	# (_play_paced), heard; without it a script plays a game frame per rendered frame, unheard.
+	paced = args.get("paced", "0") == "1" and not script_steps.is_empty()
+	paced_from = int(args.get("paced_from", "0"))
+	paced_until = int(args.get("paced_until", "-1"))
+	want_sound = (paced or (script_steps.is_empty() and shot_path.is_empty())) and args.get("sound", "1") != "0"
 	# pads=0 (live checks): the gamepads are not read (a stray press would skip a movie being measured).
 	pads_read = args.get("pads", "1") != "0"
 	notes_shown = (script_steps.is_empty() and shot_path.is_empty()) or args.get("notes", "0") == "1"
@@ -882,7 +1012,7 @@ func _warm_up() -> void:
 ## longest stall the game's clock rides through (4 vertical blanks), so a stall the game takes in its stride the sound
 ## does too, and after a longer one both drop the same time and stay in step.
 func _start_sound() -> void:
-	sound_lead = core.sound_lead_frames()
+	sound_lead = PACED_LEAD_FRAMES if paced else core.sound_lead_frames()
 	var generator := AudioStreamGenerator.new()
 	generator.mix_rate_mode = AudioStreamGenerator.MIX_RATE_CUSTOM
 	generator.mix_rate = core.sound_rate()
@@ -917,6 +1047,9 @@ func _feed_sound() -> void:
 
 
 func _process(delta: float) -> void:
+	if gpu_measure:
+		gpu_ms_sum += RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+		gpu_ms_frames += 1
 	if note != null and note.visible and Time.get_ticks_msec() >= note_until:
 		note.visible = false
 	if warm_frames > 0:
@@ -928,6 +1061,9 @@ func _process(delta: float) -> void:
 			for node in flat_warm:
 				node.queue_free()
 			flat_warm.clear()
+		return
+	if paced:
+		_play_paced(delta)
 		return
 	if not script_steps.is_empty() or not shot_path.is_empty():
 		_play_script()
@@ -1049,10 +1185,60 @@ func _process(delta: float) -> void:
 		get_tree().quit()
 
 
+## paced=1: the script played as live play runs the game (for the engine's Movie Maker, --write-movie <file> with its fixed
+## frame rate): each rendered frame's time brings vertical blanks (core.vblanks_due, as _process does), a script frame runs
+## once a game frame's are due, and the sound is made right after up to its lead (PACED_LEAD_FRAMES) over what the
+## recording's mixer has taken - the Movie Maker mixes exactly a frame's time of sound per rendered frame, so the picture
+## and the sound keep together however slowly the frames are rendered. @snap and @report stop the game's frames while the
+## sound plays on: not for recordings.
+func _play_paced(delta: float) -> void:
+	if snapping or reporting:
+		return
+	if frames_run < paced_from:
+		# paced_from=<game frame>: the script's frames before it run undrawn and unheard, PACED_WARP a rendered frame (the
+		# recording's first seconds then hold the warp; the log says where the paced part begins).
+		warping = true
+		for i in PACED_WARP:
+			if frames_run >= paced_from or not is_processing() or snapping or reporting:
+				break
+			_play_script()
+		warping = false
+		_refresh()
+		_pump_textures(TEXTURE_BUDGET_USEC, -1)
+		return
+	if live_started == 0:
+		live_started = Time.get_ticks_usec()
+		if want_sound:
+			_start_sound()
+		print("xeno: paced script from game frame %d at rendered frame %d, %d game frames to play, sound %s" % [frames_run,
+			Engine.get_process_frames(), _script_frames(), "heard" if want_sound else "off"])
+	vblanks_due += core.vblanks_due(delta)
+	while is_processing() and not snapping and not reporting and vblanks_due >= core.vblanks_per_frame():
+		vblanks_due -= core.vblanks_per_frame()
+		if script_steps.is_empty() or (paced_until >= 0 and frames_run >= paced_until):
+			print("xeno: paced end: rendered frames %d, game frames %d, sound frames pushed %d (%.3f s), underruns %d" % [
+				Engine.get_process_frames(), frames_run, sound_pushed, sound_pushed / float(core.sound_rate()), _skips()])
+			if not script_steps.is_empty():
+				# paced_until=<game frame>: the recording ends there (the rest of the script unplayed).
+				script_steps.clear()
+				auto_active = false
+		_play_script()
+		live_frames += 1
+	_feed_sound()
+
+
+## The game frames a script still has to play.
+func _script_frames() -> int:
+	var total := 0
+	for step in script_steps:
+		total += int(step[0]) if step.size() == 2 else 0
+	return total
+
+
 func _play_script() -> void:
 	if snapping or reporting:
 		return
-	while not script_steps.is_empty() and script_steps[0].size() > 2:
+	while not auto_active and not script_steps.is_empty() and script_steps[0].size() > 2:
 		# An action between frames.
 		var action: String = script_steps.pop_front()[2]
 		match action:
@@ -1075,6 +1261,9 @@ func _play_script() -> void:
 				elif action.begins_with("snapto="):
 					_snap(_from_root(action.substr(7)))
 					return
+				elif action.begins_with("auto="):
+					# For recordings: the battle's turns played by _auto_buttons (every learned Deathblow of the heroes named).
+					_start_auto(action.substr(5))
 				elif action.begins_with("cheat="):
 					# A cheat as the panel does it (core.cheat), the panel's state printed after it.
 					_cheat(action.substr(6))
@@ -1112,6 +1301,12 @@ func _play_script() -> void:
 					_toggle_cheat_panel(int(action.substr(6)) if action.begins_with("panel=") else -1)
 				else:
 					push_error("xeno: unknown script action @" + action)
+	if auto_active:
+		_step(_auto_buttons())
+		if not warping:
+			_refresh()
+			_pump_textures(TEXTURE_BUDGET_USEC, -1)
+		return
 	if script_steps.is_empty():
 		_save_shot_and_quit()
 		return
@@ -1123,8 +1318,9 @@ func _play_script() -> void:
 	if script_steps[0][0] <= 0:
 		script_steps.pop_front()
 		print("xeno: after step: ", core.info())
-	_refresh()
-	_pump_textures(TEXTURE_BUDGET_USEC, -1)
+	if not warping:
+		_refresh()
+		_pump_textures(TEXTURE_BUDGET_USEC, -1)
 
 
 func _step(buttons: int) -> void:
@@ -1148,6 +1344,217 @@ func _step(buttons: int) -> void:
 		if fade != last_fade:
 			print("xeno: fade %d %s share %s program %d" % [frames_run, fade, info.get("battle_flash_share", 1.0), int(info.get("program", -1))])
 			last_fade = fade
+	if battle_log:
+		# battlelog=1 (for recordings' scripts): the party's command menu in a battle, a line when it changes.
+		var turn := _battle_turn()
+		if turn != last_turn:
+			print("xeno: turn %d %s" % [frames_run, turn])
+			last_turn = turn
+
+
+## A script's @auto=<heroes>[;calm=<frames>][;report=<frames>] (for recordings of the Deathblows): from then on the
+## battle's turns are played here, a game frame at a time, until every learned Deathblow (the cheat state's list, the
+## game's own buttons: W triangle, S square, F cross) of the heroes named (party, or names joined by "+") has been done
+## once, in the list's order, each on its hero's own turn. A turn: the command ring up with Attack under the cursor for
+## calm= frames (60 unless given), every enemy given 30000 HP (the cheat enemyhp: no Deathblow ends the battle; the party
+## is kept at its highest HP and EP every frame, battlefill), Attack confirmed, the buttons pressed one at a time as the
+## game takes them; the turn then plays to its end. A hero with none left guards. report=<n>[+<n>...]: F6 reports that
+## many frames after a Deathblow's last press (its animation). Each turn's frames are printed ("xeno: auto ..."), for
+## cutting the recording.
+## target=<letters> (R, D, L, U: the pad's directions): another enemy than the game's own choice is hit. On the first
+## Deathblow turn the letters are pressed in the attack mode before the first button, AUTO_GAP frames apart (the cursor
+## moves from the battle's first default, the first enemy slot); at every turn's end the game aims each slot at the enemy
+## with the lowest HP (AimBattleSlot), and as enemyhp gives them all the same HP as a turn starts, that is the enemy the
+## turn before hit: later turns start on the aimed enemy with no presses. Each turn checks it by the cheat state's HP
+## ("xeno: auto target ..."); a turn found starting elsewhere is printed, not aimed again.
+func _start_auto(text: String) -> void:
+	var parts := text.split(";")
+	var named: PackedStringArray = parts[0].to_lower().split("+")
+	auto_calm = 60
+	auto_report = []
+	auto_target = ""
+	auto_aimed = false
+	auto_target_enemy = -1
+	for part in parts.slice(1):
+		var pair := part.split("=")
+		if pair[0] == "calm":
+			auto_calm = int(pair[1])
+		elif pair[0] == "target":
+			auto_target = pair[1].to_upper()
+			for letter in auto_target:
+				if not AUTO_AIM.has(letter):
+					push_error("xeno: @auto target= takes R, D, L, U: " + pair[1])
+					auto_target = ""
+					break
+		elif pair[0] == "report":
+			for at in pair[1].split("+"):
+				auto_report.append(int(at))
+	var state: Dictionary = core.cheat_state()
+	auto_queue = {}
+	var party: Array = state.get("party", [])
+	for slot in party.size():
+		var hero: Dictionary = party[slot]
+		if parts[0] != "party" and not named.has(String(hero.name).to_lower()):
+			continue
+		var blows: Array = []
+		for blow in hero.deathblows:
+			if blow[2] and blow[5] and not String(blow[6]).is_empty():
+				blows.append([String(blow[1]), String(blow[6])])
+		auto_queue[slot] = blows
+		print("xeno: auto plan slot %d %s: %s" % [slot, hero.name, blows])
+		auto_names[slot] = String(hero.name)
+	auto_active = true
+	auto_phase = "ring"
+	auto_count = 0
+	auto_calm_seen = 0
+
+
+func _auto_press(button: String) -> int:
+	auto_hold = 2
+	auto_hold_button = button
+	auto_count = 0
+	return 1 << PAD[button]
+
+
+func _auto_log(what: String) -> void:
+	print("xeno: auto %s slot %d %s %s %s frame %d rendered %d" % [what, auto_actor, auto_names.get(auto_actor, "?"), auto_blow[0] if auto_blow.size() > 0 else "-",
+		auto_blow[1] if auto_blow.size() > 1 else "-", frames_run, Engine.get_process_frames()])
+
+
+## target= on a Deathblow turn's start (before enemyhp evens the HP): the enemy the cursor will start on is the one with the
+## lowest HP, the first of them in slot order (BattleTargets.cpp PickBattleDefaultTarget); the first turn is aimed, the
+## turn after learns the enemy it hit, the later ones are checked against it.
+func _auto_aim_turn(enemy_hp: Array) -> void:
+	var lowest := -1
+	for index in enemy_hp.size():
+		if int(enemy_hp[index]) >= 0 and (lowest < 0 or int(enemy_hp[index]) < int(enemy_hp[lowest])):
+			lowest = index
+	auto_aim = ""
+	if not auto_aimed:
+		auto_aimed = true
+		auto_aim = auto_target
+		print("xeno: auto target %s pressed from enemy %d, frame %d" % [auto_target, lowest, frames_run])
+		return
+	if auto_target_enemy < 0:
+		auto_target_enemy = lowest
+		print("xeno: auto target enemy %d (hit by the aimed turn), frame %d" % [lowest, frames_run])
+	elif lowest != auto_target_enemy:
+		print("xeno: auto target WARNING: slot %d starts on enemy %d, not %d (not aimed), frame %d" % [auto_actor, lowest, auto_target_enemy, frames_run])
+
+
+## The next of target='s directions pressed (auto_aim, a letter a press).
+func _auto_aim_press() -> int:
+	var letter := auto_aim[0]
+	auto_aim = auto_aim.substr(1)
+	_auto_log("aim " + letter)
+	return _auto_press(AUTO_AIM[letter])
+
+
+## The buttons of the next game frame under @auto (_start_auto says how).
+func _auto_buttons() -> int:
+	# The party kept at its highest HP and EP every frame (the enemies, long-lived at 30000 HP, would fell it otherwise).
+	core.cheat("battlefill")
+	if auto_hold > 0:
+		auto_hold -= 1
+		return 1 << PAD[auto_hold_button]
+	var state: Dictionary = core.cheat_state()
+	auto_count += 1
+	var left := 0
+	for slot in auto_queue:
+		left += auto_queue[slot].size()
+	if not state.get("in_battle", false):
+		print("xeno: auto ended: the battle is over, Deathblows left %d, frame %d" % [left, frames_run])
+		auto_active = false
+		return 0
+	var acting := int(state.acting)
+	var ring := int(state.menu_depth) == 1 and int(state.menu_state) == 1
+	match auto_phase:
+		"ring":
+			auto_calm_seen = auto_calm_seen + 1 if ring else 0
+			if auto_calm_seen < auto_calm:
+				return 0
+			auto_actor = acting
+			auto_calm_seen = 0
+			var queue: Array = auto_queue.get(acting, [])
+			if queue.is_empty():
+				if left == 0:
+					print("xeno: auto finished, frame %d rendered %d" % [frames_run, Engine.get_process_frames()])
+					auto_active = false
+					return 0
+				auto_blow = []
+				_auto_log("guard")
+				auto_phase = "guard"
+				return _auto_press("left")
+			auto_blow = queue.pop_front()
+			if not auto_target.is_empty():
+				_auto_aim_turn(state.get("enemy_hp", []))
+			_cheat("enemyhp:30000")
+			_auto_log("start")
+			auto_phase = "confirm"
+			return _auto_press("square")
+		"aim":
+			if auto_count >= AUTO_GAP and int(state.menu_state) == 5 and int(state.menu_depth) == 1:
+				if not auto_aim.is_empty():
+					return _auto_aim_press()
+				auto_index = 0
+				auto_taken = int(state.buttons)
+				auto_phase = "press"
+				return _auto_press(AUTO_BUTTONS[auto_blow[1][0]])
+		"guard":
+			if int(state.menu_state) == 3 and int(state.menu_depth) == 1:
+				auto_phase = "turn"
+				return _auto_press("square")
+			if auto_count > 60:
+				return _auto_press("left")
+		"confirm":
+			if int(state.menu_state) == 5 and int(state.menu_depth) == 1 and auto_count > 6:
+				if not auto_aim.is_empty():
+					# target=: the cursor moved first (the attack mode takes the directions until the first hit locks it).
+					auto_phase = "aim"
+					return _auto_aim_press()
+				auto_index = 0
+				auto_taken = int(state.buttons)
+				auto_phase = "press"
+				return _auto_press(AUTO_BUTTONS[auto_blow[1][0]])
+			if auto_count > 90:
+				# The confirm was not taken: again.
+				return _auto_press("square")
+		"press":
+			if int(state.buttons) > auto_taken:
+				auto_taken = int(state.buttons)
+				auto_index += 1
+				auto_count = 0
+				if auto_index >= String(auto_blow[1]).length():
+					_auto_log("pressed")
+					auto_phase = "blow"
+				else:
+					auto_phase = "gap"
+			elif auto_count > 45:
+				return _auto_press(AUTO_BUTTONS[auto_blow[1][auto_index]])
+		"gap":
+			if auto_count >= AUTO_GAP and int(state.menu_depth) == 1:
+				auto_phase = "press"
+				return _auto_press(AUTO_BUTTONS[auto_blow[1][auto_index]])
+		"blow":
+			if auto_report.has(auto_count):
+				_auto_log("report")
+				_frame_report()
+			if acting != auto_actor or int(state.menu_depth) == 0:
+				_auto_log("done")
+				auto_phase = "ring"
+		"turn":
+			if acting != auto_actor or int(state.menu_depth) == 0:
+				auto_phase = "ring"
+	return 0
+
+
+## The party's command menu in a battle as core.cheat_state() has it: acting slot, menu state and depth, attack buttons
+## taken, AP left ("" outside a battle).
+func _battle_turn() -> String:
+	var state: Dictionary = core.cheat_state()
+	if not state.get("in_battle", false):
+		return ""
+	return "acting=%d menu=%d depth=%d buttons=%d ap=%d enemies=%d hp=%s" % [state.acting, state.menu_state, state.menu_depth, state.buttons, state.ap_left, state.enemies_left, state.get("enemy_hp", [])]
 
 
 func _save_shot_and_quit() -> void:
@@ -1179,6 +1586,13 @@ func _save_shot_and_quit() -> void:
 	if not save_state_path.is_empty():
 		print("xeno: save state '", core.save_state(save_state_path), "'")
 	print("xeno: shot ", shot_path, " ", core.info())
+	# The video memory at the shot (for checks: what the pictures held take).
+	if gpu_measure:
+		print("xeno: shot gpu: %.2f ms a frame over %d frames" % [gpu_ms_sum / maxi(gpu_ms_frames, 1), gpu_ms_frames])
+		gpu_ms_sum = 0.0
+		gpu_ms_frames = 0
+	print("xeno: shot memory: textures %.0f MB, video %.0f MB, %d pictures held" % [Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0,
+		Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0, textures.size()])
 	# The field's open message windows as the core holds them (map, number in its table, codes), to check against the disc.
 	for message in core.open_messages():
 		print("xeno: message map %d index %d codes %s" % [message.map, message.index, PackedByteArray(message.codes).hex_encode()])
@@ -1388,13 +1802,24 @@ func _refresh() -> void:
 		for key in textures.keys():
 			if String(key).begins_with("page:"):
 				textures.erase(key)
+		var dropped := {}
+		for key in scene_pictures.keys():
+			if page_loads - int(scene_pictures[key]) > SCENE_PICTURES_KEPT:
+				dropped[key] = true
+				scene_pictures.erase(key)
+				textures.erase(key)
+				core.forget_texture(key)
+		if not dropped.is_empty():
+			print("xeno: %d scene pictures dropped (not drawn for %d scenes), %d kept" % [dropped.size(), SCENE_PICTURES_KEPT, scene_pictures.size()])
 		for key in materials.keys():
-			if String(key).contains("page:"):
+			if String(key).contains("page:") or dropped.has(String(key).get_slice("|", 2)):
 				materials.erase(key)
 	for surface in surfaces.size():
 		# The game's own picture (the field's panorama) is drawn as the battle's scene is: unlit, in its order (behind all).
 		var flat: bool = unlit or surfaces[surface][3]
 		world_mesh.surface_set_material(surface, _material("battle" if flat else "world", surfaces[surface][0], surfaces[surface][1], 0, surfaces[surface][2]))
+	if not world_charts.is_empty():
+		_drop_world_charts()
 	_show_wave(core.screen_wave())
 	var runs := core.fill_flat(flat_meshes)
 	if hd_sync and _load_pictures_now():
@@ -1494,6 +1919,17 @@ func _follow_pictures(info: Dictionary) -> void:
 		var movie := core.movie_image()
 		if movie != null:
 			_set_texture("movie:", movie)
+	# The undub's subtitle line, its own layer over the movie (the bridge keeps it out of movie_image): fetched only as
+	# it changes, none (0) as the movie ends or a state is loaded.
+	var line: int = info.get("movie_subtitle", 0)
+	if line != movie_subtitle_shown:
+		movie_subtitle_shown = line
+		if line != 0:
+			var subtitle := core.movie_subtitle_image()
+			if subtitle != null:
+				_set_texture("movie_subtitle:", subtitle)
+			else:
+				movie_subtitle_shown = 0
 	_follow_movie(info)
 	_follow_disc(info)
 
@@ -1768,7 +2204,8 @@ func _forget_game() -> void:
 		vram_stamps[source] = -1
 	cover_taken = 0
 	movie_shown = -1
-	for key in ["movie:", "cover:"]:
+	movie_subtitle_shown = 0
+	for key in ["movie:", "movie_subtitle:", "cover:"]:
 		textures.erase(key)
 		for material_key in materials.keys():
 			if String(material_key).contains(key):
@@ -2038,6 +2475,10 @@ func _pack_zip() -> String:
 		return pack_path if FileAccess.file_exists(pack_path) else ""
 	if _has_files(pack_path):
 		return ""
+	# The zip inside the pack folder (1.9: the one pack zip put into pack\ as it is).
+	var inside := pack_path.path_join(PACK_ZIP_PUBLISHED)
+	if FileAccess.file_exists(inside):
+		return inside
 	var zipped := pack_path + ".zip"
 	if FileAccess.file_exists(zipped):
 		return zipped
@@ -2045,7 +2486,8 @@ func _pack_zip() -> String:
 	return published if FileAccess.file_exists(published) else ""
 
 
-## Whether a folder holds a file (the first entry that is not a folder is enough: the pack's has 385,000).
+## Whether a folder holds a file (the first entry that is not a folder is enough: the pack's has 385,000); a zip in it
+## does not count (the pack zip put into the pack folder).
 func _has_files(folder: String) -> bool:
 	var dir := DirAccess.open(folder)
 	if dir == null:
@@ -2053,7 +2495,7 @@ func _has_files(folder: String) -> bool:
 	dir.list_dir_begin()
 	var name := dir.get_next()
 	while not name.is_empty():
-		if not dir.current_is_dir():
+		if not dir.current_is_dir() and not name.to_lower().ends_with(".zip"):
 			dir.list_dir_end()
 			return true
 		name = dir.get_next()
@@ -2074,6 +2516,16 @@ func _read_pack() -> String:
 		if pack_read:
 			pack_path = zipped
 			print("xeno: HD pack read in place from the zip ", zipped)
+			# The release's one zip (tools/pack_all.py) may hold the whole frames and the ground too: what the bridge took
+			# from it (no XENO_* variable set) is the scene's own pictures (dropped when not drawn) as the folders were.
+			if core.has_method("pack_part_roots"):
+				var roots: Dictionary = core.pack_part_roots()
+				for root in (String(roots["frames"]) + ";" + String(roots["ground"])).split(";", false):
+					scene_picture_roots.append(root)
+				if not String(roots["world"]).is_empty():
+					world_ground_root = String(roots["world"])
+				if not (String(roots["frames"]) + String(roots["ground"]) + String(roots["world"])).is_empty():
+					print("xeno: from the pack zip: whole frames '%s', ground '%s', world map ground '%s'" % [roots["frames"], roots["ground"], roots["world"]])
 		else:
 			push_warning("xeno: pack zip unusable (" + error + "), trying the pack folder")
 	if not pack_read:
@@ -2321,7 +2773,9 @@ func _buttons_of(names: String) -> int:
 
 ## The 2D layer's runs on their canvas nodes, in order: each run's mesh with its material (blend mode, picture, VRAM,
 ## drawing area). A subtracting piece whose texels may not all blend (the bridge cut it to one primitive) takes two
-## nodes, as Weltall's renderer draws it: its plain texels, then its blending ones subtracted. Nodes past the runs hide.
+## nodes, as Weltall's renderer draws it: its plain texels, then its blending ones subtracted. The movie's run takes the
+## second node while a subtitle line shows: the same mesh again with the line's picture (the movie picture's size,
+## premultiplied), so the line sits on the game's picture or the replacement video alike. Nodes past the runs hide.
 func _show_flat(runs: Array) -> void:
 	if blend_remap[0] >= 0:
 		for entry in runs:
@@ -2335,6 +2789,7 @@ func _show_flat(runs: Array) -> void:
 			for entry in runs:
 				if entry[1] == "movie:":
 					entry[1] = "movie_video:"
+	var subtitled := movie_subtitle_shown != 0 and textures.has("movie_subtitle:")
 	while flat_nodes.size() < runs.size():
 		var pair := [MeshInstance2D.new(), MeshInstance2D.new()]
 		for node in pair:
@@ -2349,19 +2804,26 @@ func _show_flat(runs: Array) -> void:
 		var entry: Array = runs[run]
 		var blend: int = entry[0]
 		var two_passes: bool = blend == 3 and entry[5]
+		# The movie's picture (or its video) with a subtitle line over it: the line on the second node.
+		var under_line: bool = subtitled and not two_passes and (entry[1] == "movie:" or entry[1] == "movie_video:")
 		for slot in 2:
 			var node: MeshInstance2D = pair[slot]
-			node.visible = slot == 0 or two_passes
+			node.visible = slot == 0 or two_passes or under_line
 			if not node.visible:
 				continue
 			node.mesh = flat_meshes[run]
 			# Part 1 (the plain texels) goes first where there are two passes.
 			var part := (1 - slot) if two_passes else 0
+			var texture: String = entry[1]
+			if under_line and slot == 1:
+				texture = "movie_subtitle:"
+				part = 8
 			if flat_f == run:
 				# The check's F: the run's blending pixels, opaque, once.
 				node.visible = slot == 0
 				part = 9
-			var material := _flat_material(blend, entry[1], run, entry[2], part)
+				texture = entry[1]
+			var material := _flat_material(blend, texture, run, entry[2], part)
 			if material.get_meta("area", Vector4.ZERO) != entry[4]:
 				material.set_meta("area", entry[4])
 				material.set_shader_parameter("area", entry[4])
@@ -2372,6 +2834,7 @@ func _show_flat(runs: Array) -> void:
 ## picture), which VRAM, the part of a subtracting piece (0 its blending texels, 1 the others). Each run its own (its
 ## drawing area is a uniform).
 func _flat_material(blend: int, texture: String, run: int, vram_source: int, part: int) -> ShaderMaterial:
+	_touch_scene_picture(texture)
 	var key := "flat|%d|%s|%d|%d|%d" % [blend, texture, run, vram_source, part]
 	if materials.has(key):
 		return materials[key]
@@ -2382,7 +2845,8 @@ func _flat_material(blend: int, texture: String, run: int, vram_source: int, par
 	material.set_shader_parameter("screen", Vector2(screen_size))
 	if source == "hd":
 		material.set_shader_parameter("hd", _texture(texture))
-		material.set_shader_parameter("alpha_any", texture.ends_with(".bc7") or texture.ends_with(".png"))
+		material.set_shader_parameter("alpha_any", texture.ends_with(".bc7") or texture.ends_with(".png") or texture.ends_with(".webp"))
+		material.set_shader_parameter("from_page", texture.begins_with("page:"))
 		_set_kinds(material, blend, texture)
 	materials[key] = material
 	return material
@@ -2398,7 +2862,8 @@ func _flat_material(blend: int, texture: String, run: int, vram_source: int, par
 ## truncates F to 5 bits, dithered where it dithers: under one step of 31.) A semi-transparent primitive's texels that
 ## do not blend (bit 15 clear) are opaque: average, add and add-a-quarter do both in one pass with premultiplied alpha
 ## (plain: F, 1; blending: F/2, 0.5 / F, 0 / F/4, 0); subtract cannot, so such a piece is drawn twice, its plain texels
-## (part 1), then its blending ones subtracted (part 0).
+## (part 1), then its blending ones subtracted (part 0). Part 8 is the movie's subtitle line over the movie's run: its
+## picture as it is (premultiplied: colour x alpha, alpha), blended over what lies below.
 func _flat_shader(source: String, blend: int, part: int) -> Shader:
 	var key := "flat|%s|%d|%d" % [source, blend, part]
 	if shaders.has(key):
@@ -2416,7 +2881,21 @@ func _flat_shader(source: String, blend: int, part: int) -> Shader:
 		mode = "blend_mix"
 		output = "if (!semi) {\n\t\tdiscard;\n\t}\n\tCOLOR = vec4(rgb, 1.0);"
 	var texel := ""
-	if source == "vram":
+	if part == 8:
+		# The subtitle line (movie_subtitle_image): sampled at the movie's own texels, nothing where it is transparent.
+		mode = "blend_premul_alpha"
+		texel = """vec4 subtitle = texture(hd, UV);
+	if (subtitle.a <= 0.0) {
+		discard;
+	}
+	rgb = subtitle.rgb;
+	if ((flags & 1) == 0) {
+		// Dimmed with the movie's picture, as a line the undub draws into the picture is (the colour / 128, never above 1).
+		rgb *= min(c8 / 128.0, vec3(1.0));
+	}
+	semi = false;"""
+		output = "COLOR = vec4(rgb, subtitle.a);"
+	elif source == "vram":
 		texel = """bool blends;
 	// Untextured: the colour; textured: the texel (5 bits as stored) times the colour / 128, clamped.
 	if (!psx_texel(UV, COLOR.rgb, rgb, blends)) {
@@ -2426,8 +2905,9 @@ func _flat_shader(source: String, blend: int, part: int) -> Shader:
 	else:
 		texel = """vec2 at = UV;
 	if (texels.z >= 0.0) {
-		// Taps kept inside the piece's own texels: its picture holds its neighbours too.
-		vec2 half_texel = 0.5 / vec2(textureSize(hd, 0));
+		// Taps kept inside the piece's own texels: its picture holds its neighbours too. On a page one texel further in
+		// where the polygon is wide enough (PAGE_INSET).
+		vec2 half_texel = (0.5 + inset) / vec2(textureSize(hd, 0));
 		vec2 low = min(texels.xy, texels.zw) + half_texel;
 		vec2 high = max(texels.xy, texels.zw) - half_texel;
 		at = clamp(at, min(low, high), max(low, high));
@@ -2504,6 +2984,7 @@ void vertex() {
 	look = vec4(CUSTOM0.x - page_y * 1024.0, page_y, CUSTOM0.z - flag_bits * 8.0, flag_bits);
 	clut = vec4(CUSTOM0.y - clut_y * 1024.0, clut_y, CUSTOM0.w, 0.0);
 	texels = CUSTOM1;
+	inset = page_inset(texels);
 	// The window in canvas pixels (the canvas maps them to clip space by SCREEN_MATRIX): the screen scaled to its
 	// height and centred, or spread across its whole width for what spans the display.
 	vec2 size = 2.0 / abs(vec2(SCREEN_MATRIX[0][0], SCREEN_MATRIX[1][1]));
@@ -2527,7 +3008,7 @@ void fragment() {
 	%s
 	%s
 }
-""" % [mode, PICTURE_KINDS, texel, output]
+""" % [mode, PICTURE_KINDS + PAGE_INSET, texel, output]
 	var shader := Shader.new()
 	shader.code = code
 	shaders[key] = shader
@@ -2536,6 +3017,7 @@ void fragment() {
 
 ## A surface's material: where it is drawn, its blend mode, its texture (VRAM, a pack picture, a page with them laid in).
 func _material(layer: String, blend: int, texture: String, _run: int, vram_source: int = 0) -> ShaderMaterial:
+	_touch_scene_picture(texture)
 	var key := "%s|%d|%s|%d|%d" % [layer, blend, texture, 0, vram_source]
 	if materials.has(key):
 		return materials[key]
@@ -2546,7 +3028,12 @@ func _material(layer: String, blend: int, texture: String, _run: int, vram_sourc
 	if source == "hd":
 		material.set_shader_parameter("hd", _texture(texture))
 		# A pack picture: only (0, 0, 0, 0) is transparent; the pages, the movie and the screen's picture carry alpha.
-		material.set_shader_parameter("alpha_any", texture.ends_with(".bc7") or texture.ends_with(".png"))
+		material.set_shader_parameter("alpha_any", (texture.ends_with(".bc7") or texture.ends_with(".png") or texture.ends_with(".webp"))
+			and not (world_ground_root != "" and texture.begins_with(world_ground_root)))
+		if world_ground_root != "" and texture.begins_with(world_ground_root) and charts_anisotropic:
+			material.set_shader_parameter("hd_aniso", _texture(texture))
+			material.set_shader_parameter("anisotropic", true)
+		material.set_shader_parameter("from_page", texture.begins_with("page:"))
 		_set_kinds(material, blend, texture)
 	if blend != 0:
 		# The scene's blending surfaces after its opaque ones, sorted among themselves (the 2D layer is the canvas's, after them all).
@@ -2571,6 +3058,47 @@ func _texture(key: String) -> Texture2D:
 	return textures.get(key)
 
 
+## The world map's charts not drawn for WORLD_CHARTS_KEPT game frames dropped (their textures and materials; the bridge
+## forgets them as ready and asks again when one is drawn).
+func _drop_world_charts() -> void:
+	world_charts_most = maxi(world_charts_most, world_charts.size())
+	if frames_run >= world_charts_report_at:
+		# Every 300 game frames: the charts held and the video memory the textures take (for checks).
+		world_charts_report_at = frames_run + 300
+		print("xeno: world charts held %d (at most %d), textures %.0f MB, video memory %.0f MB at game frame %d" % [world_charts.size(), world_charts_most,
+			Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0, Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0, frames_run])
+	var dropped := {}
+	for key in world_charts.keys():
+		if frames_run - int(world_charts[key]) > WORLD_CHARTS_KEPT:
+			dropped[key] = true
+	if dropped.is_empty():
+		return
+	for key in dropped:
+		world_charts.erase(key)
+		textures.erase(key)
+		core.forget_texture(key)
+	for key in materials.keys():
+		if dropped.has(String(key).get_slice("|", 2)):
+			materials.erase(key)
+	print("xeno: %d world charts dropped (not drawn for %d frames), %d kept, %d at most" % [dropped.size(), WORLD_CHARTS_KEPT, world_charts.size(), world_charts_most])
+
+
+## A scene's own picture (scene_pictures) is noted as drawn in this scene.
+func _touch_scene_picture(key: String) -> void:
+	if key.is_empty() or key.begins_with("page:"):
+		return
+	if world_ground_root != "" and key.begins_with(world_ground_root):
+		world_charts[key] = frames_run
+		return
+	if scene_pictures.has(key):
+		scene_pictures[key] = page_loads
+		return
+	for root in scene_picture_roots:
+		if key.begins_with(root):
+			scene_pictures[key] = page_loads
+			return
+
+
 func _shader(layer: String, source: String, blend: int) -> Shader:
 	var key := "%s|%s|%d" % [layer, source, blend]
 	if shaders.has(key):
@@ -2578,7 +3106,7 @@ func _shader(layer: String, source: String, blend: int) -> Shader:
 	var mode: String = BLENDS[blend][0]
 	var alpha: String = BLENDS[blend][1]
 	var modes := "cull_disabled"
-	var vertex := "look = CUSTOM0;\n\tclut = CUSTOM1;\n\ttexels = CUSTOM2;"
+	var vertex := "look = CUSTOM0;\n\tclut = CUSTOM1;\n\ttexels = CUSTOM2;\n\tinset = page_inset(texels);\n\tworld_fog = CUSTOM3;"
 	# A shadow caster only (flags 16, 32: shadow_casters says why): kept in the sun's shadow pass (an orthographic
 	# projection) as its level allows, a point (nothing drawn) elsewhere; its flags then as any polygon's.
 	vertex += """
@@ -2630,7 +3158,12 @@ func _shader(layer: String, source: String, blend: int) -> Shader:
 		fragment = """vec3 rgb;
 	bool blends;
 	vec2 at = %s && (int(look.w + 0.5) & 128) != 0 ? psx_smooth(UV) : UV;
-	if (!psx_texel(at, COLOR.rgb, rgb, blends)) {
+	if ((int(look.w + 0.5) & 256) != 0) {
+		// A world map dynamic cell under XENO_WORLD_GROUND (the bridge's FlagTileSmooth): its tile bilinear, the taps
+		// kept within the tile's own texels (C2), each through VRAM and its palette row as the GPU reads it.
+		rgb = psx_tile_bilinear(UV, COLOR.rgb);
+		blends = false;
+	} else if (!psx_texel(at, COLOR.rgb, rgb, blends)) {
 		discard;
 	}
 	bool semi = blends && (int(look.w + 0.5) & 2) != 0;""" % ("true" if pixel_smooth else "false")
@@ -2639,8 +3172,9 @@ func _shader(layer: String, source: String, blend: int) -> Shader:
 	else:
 		fragment = """vec2 at = UV;
 	if (texels.z >= 0.0) {
-		// Taps kept inside the piece's (or polygon's) own texels: its picture holds its neighbours too.
-		vec2 half_texel = 0.5 / vec2(textureSize(hd, 0));
+		// Taps kept inside the piece's (or polygon's) own texels: its picture holds its neighbours too. On a page one
+		// texel further in where the polygon is wide enough (PAGE_INSET).
+		vec2 half_texel = (0.5 + inset) / vec2(textureSize(hd, 0));
 		vec2 low = min(texels.xy, texels.zw) + half_texel;
 		vec2 high = max(texels.xy, texels.zw) - half_texel;
 		at = clamp(at, min(low, high), max(low, high));
@@ -2676,7 +3210,7 @@ func _shader(layer: String, source: String, blend: int) -> Shader:
 		}
 		rgb = sum / cover;
 	} else {
-		vec4 c = texture(hd, at);
+		vec4 c = anisotropic ? texture(hd_aniso, at) : texture(hd, at);
 		if (c.a <= 0.5) {
 			discard;
 		}
@@ -2695,6 +3229,11 @@ func _shader(layer: String, source: String, blend: int) -> Shader:
 			discard;
 		}
 		semi = kind > 0.75;
+	}
+	if (world_fog.w < -1.5) {
+		// A world map chart's triangle (XENO_WORLD_GROUND): its fog level (w = -(2 + level)) as the palettes' rows mix
+		// it (MakeWorldMapFogPalettes: kept 1 - level / 32), in the PS1's own (gamma) space, toward the scene's fog colour.
+		rgb = srgb_to_linear(mix(linear_to_srgb(rgb), world_fog.rgb, (-world_fog.w - 2.0) / 32.0));
 	}
 	ALBEDO = rgb;"""
 	var body := """%s
@@ -2763,8 +3302,40 @@ render_mode %s;
 #include "res://shaders/vram.gdshaderinc"
 uniform sampler2D hd : source_color, filter_linear_mipmap, repeat_disable;
 uniform bool alpha_any = false;
+// The world map's ground charts (XENO_WORLD_GROUND), seen at a grazing angle: the same picture through an anisotropic
+// sampler, so the far ground keeps its detail along the line of sight instead of a band of blur moving with the camera.
+uniform sampler2D hd_aniso : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
+uniform bool anisotropic = false;
 // Over the picture, the original texels' kinds where the primitive is semi-transparent; white: all of them blend.
 uniform sampler2D kinds : hint_default_white, filter_nearest, repeat_disable;
+// A world map chart's triangle's fog (XENO_WORLD_GROUND): the fog colour and -(2 + level); w -1 or more: none.
+varying flat vec4 world_fog;
+vec3 linear_to_srgb(vec3 c) {
+	return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+// A tile's texels bilinear at uv (texels), the four taps kept within its first..last texels (C2): a tap past the edge
+// takes the edge's texel (wrapped to the opposite edge, as it was, it drew that edge's colour as a thin line along every
+// border of a dynamic cell, the surf's foam brightest). Modulated as psx_texel modulates (a transparent texel counts as
+// black: the terrain has none).
+vec3 psx_tile_bilinear(vec2 uv, vec3 color) {
+	ivec2 low = ivec2(texels.xy);
+	ivec2 size = ivec2(texels.zw) - low + 1;
+	vec2 p = uv - 0.5;
+	ivec2 e = ivec2(floor(p));
+	vec2 f = p - vec2(e);
+	vec3 sum = vec3(0.0);
+	for (int tap = 0; tap < 4; tap++) {
+		ivec2 offset = ivec2(tap & 1, tap >> 1);
+		ivec2 t = clamp(e + offset, low, low + size - 1);
+		uint texel = psx_unit(t);
+		vec3 c = vec3(float(texel & 31u), float((texel >> 5u) & 31u), float((texel >> 10u) & 31u)) / 31.0;
+		sum += c * (offset.x == 1 ? f.x : 1.0 - f.x) * (offset.y == 1 ? f.y : 1.0 - f.y);
+	}
+	if ((int(look.w + 0.5) & 1) == 0) {
+		sum = min(sum * color * (255.0 / 128.0), vec3(1.0));
+	}
+	return sum;
+}
 %s
 void vertex() {
 	%s
@@ -2772,7 +3343,7 @@ void vertex() {
 void fragment() {
 	%s
 }
-""" % [modes, PICTURE_KINDS, vertex, body]
+""" % [modes, PICTURE_KINDS + PAGE_INSET, vertex, body]
 	var shader := Shader.new()
 	shader.code = code
 	shaders[key] = shader

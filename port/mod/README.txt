@@ -1,14 +1,15 @@
 XENOGEARS HD — how to play
 ==========================
 
-The HD pack. If the pack folder here is empty (the build was downloaded without the pack), download
-XenogearsHD_pack.zip (9.8 GB) and unpack it into this folder, so that its pack folder lies next to Play.cmd:
+The HD pack. Download XenogearsHD_pack.zip (18.5 GB) and put it AS IT IS next to Play.cmd (or into the pack
+folder). Do not unpack it: since 1.9 it holds the HD pictures, the whole frames and the ground, and the game reads it in
+place. An unpacked pack folder from 1.8 must go: delete the pack folder's old pictures (while the folder holds them, the
+game takes the folder, and the characters stay in pieces and the ground keeps its seams). Links:
    https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/XenogearsHD_pack.zip
    mirror: https://drive.google.com/file/d/1YDdp8Z_BPnRCgyAuMYRyH30flTckT9Gc/view?usp=sharing
 If the link no longer works, the current one is on the project's page: https://github.com/Vermili0n/xenogears-hd
-Or, without unpacking it: leave the downloaded XenogearsHD_pack.zip next to Play.cmd (it is stored, not compressed, so the
-game reads it in place; if the pack folder has the pack unpacked in it, the folder is used). Another name or place:
-Play.cmd pack=<file>.zip
+Another name or place: Play.cmd pack=<file>.zip
+Voices with the Russian text: Play.cmd voices=ja (the undub's discs in Games) or voices=en (the American discs in Games).
 Without the pack the game runs with the original PlayStation graphics.
 
 1. Put a disc image of the game into the Games folder (next to this file).

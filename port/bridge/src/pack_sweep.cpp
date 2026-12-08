@@ -9,6 +9,7 @@
 
 #include "Field/FieldMap.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -228,6 +229,45 @@ int main(int Argc, char** Argv)
 			if (Run > 0 && Built != Run)
 			{
 				Build();
+			}
+		}
+		// XENO_CUTOUT_AUDIT=<dumps folder> (08.12.2026): each polygon of the map's ground dump (<folder>/map<N>/ground.jsonl,
+		// XENO_GROUND_DUMP's lines) checked in the map's VRAM as entered: how many hold a transparent texel among their own
+		// texels (FSession::TexelsCutOut, the rule that sends a cut-out today's way). A line per map to <out.csv>.cutouts.csv.
+		if (const char* Audit = std::getenv("XENO_CUTOUT_AUDIT"); Audit != nullptr && bEntered)
+		{
+			std::ifstream Lines(std::filesystem::path(Audit) / ("map" + std::to_string(Map)) / "ground.jsonl");
+			int Polygons = 0, CutOuts = 0;
+			for (std::string Line; std::getline(Lines, Line);)
+			{
+				const std::size_t Page = Line.find("\"page\":\"page:");
+				const std::size_t Corners = Line.find("\"corners\":[");
+				if (Page == std::string::npos || Corners == std::string::npos)
+				{
+					continue;
+				}
+				const uint32_t View = static_cast<uint32_t>(std::strtoul(Line.c_str() + Page + 13, nullptr, 16));
+				// Each corner [x,y,z,u,v]: the texels are its 4th and 5th numbers.
+				int U0 = 255, V0 = 255, U1 = 0, V1 = 0;
+				for (std::size_t At = Line.find('[', Corners + 11); At != std::string::npos && At < Line.size(); At = Line.find('[', At + 1))
+				{
+					double Numbers[5] = {};
+					if (std::sscanf(Line.c_str() + At, "[%lf,%lf,%lf,%lf,%lf]", &Numbers[0], &Numbers[1], &Numbers[2], &Numbers[3], &Numbers[4]) != 5)
+					{
+						continue;
+					}
+					U0 = std::min(U0, static_cast<int>(Numbers[3]));
+					V0 = std::min(V0, static_cast<int>(Numbers[4]));
+					U1 = std::max(U1, static_cast<int>(Numbers[3]));
+					V1 = std::max(V1, static_cast<int>(Numbers[4]));
+				}
+				++Polygons;
+				CutOuts += Session.TexelsCutOut(View, U0, V0, U1, V1) ? 1 : 0;
+			}
+			if (std::FILE* Out = std::fopen((OutPath + ".cutouts.csv").c_str(), "ab"))
+			{
+				std::fprintf(Out, "%d,%d,%d\n", Map, Polygons, CutOuts);
+				std::fclose(Out);
 			}
 		}
 		if (Palettes != nullptr && Misses != nullptr)

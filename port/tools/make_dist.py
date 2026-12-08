@@ -10,7 +10,9 @@ What goes in (nothing of it into git: dist/ is ignored):
   data\\      data\\sprite_alias_table.csv (the pack's pictures found by content, hashes only) and, where it was built,
               out\\alias\\sprite_alias_index.bin (the same by the original texels: game data, never published)
   movies\\    out\\movies (HD replacements of the game's movies, tools\\make_dist.py makes 13.ogv when it is missing)
-  pack\\      the HD pack, robocopy /MIR from XENO_PACK (default: pack\\ beside game\\; read only), log in out\\dist_logs\\pack_robocopy.log
+  pack\\      the HD pack: since 1.9 one zip (XenogearsHD_pack.zip, tools\\pack_all.py: the pack's pictures, the
+              whole frames and the ground), copied as it is; or a pack folder, robocopy /MIR (read only), log in
+              out\\dist_logs\\pack_robocopy.log. XENO_PACK names either (default: pack\\ beside game\\)
 Environment: XENO_PACK=<the HD pack folder>, XENO_OPENING_VIDEO=<the HD opening .mp4> (unset and no out\\movies\\usa.disc1\\13.ogv:
 movies\\ is left out), FFMPEG=<ffmpeg.exe> (default: ffmpeg from PATH).
   saves\\, states\\, reports\\ (F6's frame reports) empty;  LICENSES\\ Weltall, Godot (and its third parties), godot-cpp, bc7decomp
@@ -111,8 +113,19 @@ def main() -> None:
         build_movies(opening, out)
 
     # The pack: robocopy (/MIR: the folder made the source's copy, only what differs copied), its log beside the others.
+    # The one zip (1.9): copied into pack\ as it is; the game reads it in place.
+    if PACK.is_file() and PACK.suffix.lower() == ".zip":
+        (out / "pack").mkdir(exist_ok=True)
+        copy(PACK, out / "pack" / "XenogearsHD_pack.zip")
+        finish(out)
+        return
+    if PACK.is_dir() and (PACK / "XenogearsHD_pack.zip").is_file():
+        (out / "pack").mkdir(exist_ok=True)
+        copy(PACK / "XenogearsHD_pack.zip", out / "pack" / "XenogearsHD_pack.zip")
+        finish(out)
+        return
     if not PACK.is_dir():
-        sys.exit(f"no HD pack at {PACK}: set XENO_PACK=<the pack folder>")
+        sys.exit(f"no HD pack at {PACK}: set XENO_PACK=<the pack zip or folder>")
     result = subprocess.run(["robocopy", str(PACK), str(out / "pack"), "/MIR", "/COPY:DAT", "/DCOPY:T", "/R:1", "/W:1", "/MT:8",
                              "/NFL", "/NDL", "/NP", "/LOG:" + str(logs / "pack_robocopy.log")])
     if result.returncode >= 8:

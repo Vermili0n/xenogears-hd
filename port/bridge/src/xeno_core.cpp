@@ -301,6 +301,11 @@ namespace godot
 		return ToGodot(Session.Open(games_folder.utf8().get_data(), translation_image.utf8().get_data()));
 	}
 
+	void XenoCore::set_voices(const String& choice)
+	{
+		Session.SetVoices(choice.utf8().get_data());
+	}
+
 	String XenoCore::language() const
 	{
 		return ToGodot(Session.Language());
@@ -357,6 +362,16 @@ namespace godot
 		return ToGodot(Session.SetPack(folder.utf8().get_data()));
 	}
 
+	Dictionary XenoCore::pack_part_roots() const
+	{
+		const std::array<std::string, 3> Roots = Session.PackPartRoots();
+		Dictionary Out;
+		Out["frames"] = String::utf8(Roots[0].c_str());
+		Out["ground"] = String::utf8(Roots[1].c_str());
+		Out["world"] = String::utf8(Roots[2].c_str());
+		return Out;
+	}
+
 	int XenoCore::pack_pictures() const
 	{
 		return Session.PackPictures();
@@ -395,6 +410,11 @@ namespace godot
 	String XenoCore::enter_field_keeping(int map)
 	{
 		return ToGodot(Session.EnterFieldKeeping(map));
+	}
+
+	String XenoCore::enter_world_map(int story, int scene, int entrance)
+	{
+		return ToGodot(Session.EnterWorldMap(story, scene, entrance));
 	}
 
 	String XenoCore::load_card(const String& path, int slot)
@@ -464,7 +484,23 @@ namespace godot
 
 	String XenoCore::step(int buttons, int stick_x, int stick_y, bool analog)
 	{
-		return ToGodot(Session.Step(static_cast<uint16_t>(buttons), static_cast<uint8_t>(stick_x), static_cast<uint8_t>(stick_y), analog));
+		const String Out = ToGodot(Session.Step(static_cast<uint16_t>(buttons), static_cast<uint8_t>(stick_x), static_cast<uint8_t>(stick_y), analog));
+		// XENO_DUMP_VRAM=<file> (07.12.2026, for checks: the original texels of the scenery's textures): the scene's VRAM,
+		// 1024 x rows 16-bit units, written over every 30 steps, so a run ends with a recent one.
+		static const char* DumpPath = std::getenv("XENO_DUMP_VRAM");
+		static int Steps = 0;
+		if (DumpPath != nullptr && *DumpPath != 0 && ++Steps % 30 == 0)
+		{
+			if (const uint16_t* Units = Session.VramOf(Xeno::SceneVram))
+			{
+				if (std::FILE* File = std::fopen(DumpPath, "wb"))
+				{
+					std::fwrite(Units, 2, static_cast<std::size_t>(1024) * Session.VramRows(), File);
+					std::fclose(File);
+				}
+			}
+		}
+		return Out;
 	}
 
 	int XenoCore::vblanks_per_frame() const
@@ -687,6 +723,14 @@ namespace godot
 		Out["sprite_hd"] = Info.SpriteHd;
 		Out["sprite_partial"] = Info.SpritePartial;
 		Out["sprite_vram"] = Info.SpriteVram;
+		Out["whole_frames"] = Info.WholeFrames;
+		Out["ground_drawn"] = Info.GroundDrawn;
+		Out["ground_cut_out"] = Info.GroundCutOut;
+		Out["world_chart_drawn"] = Info.WorldChartDrawn;
+		Out["world_chart_dynamic"] = Info.WorldChartDynamic;
+		Out["world_chart_failed"] = Info.WorldChartFailed;
+		Out["world_chart_waiting"] = Info.WorldChartWaiting;
+		Out["world_chart_smooth"] = Info.WorldChartSmooth;
 		Out["screen_textured"] = Info.ScreenTextured;
 		Out["screen_hd"] = Info.ScreenHd;
 		Out["sprite_waiting"] = Info.SpriteWaiting;
@@ -731,6 +775,8 @@ namespace godot
 		Out["movie_disc"] = Info.MovieDisc;
 		Out["movie_number"] = Info.MovieNumber;
 		Out["movie_shown_frame"] = Info.MovieShownFrame;
+		// The subtitle line over the movie: 0 none, otherwise changes whenever the line does (movie_subtitle_image).
+		Out["movie_subtitle"] = Info.MovieSubtitle;
 		Out["movie_source"] = String::utf8(Info.MovieSource.c_str());
 		// The disc in the drive, and one the game waits on that the bridge has not found (the display says where to put it).
 		Out["drive_disc"] = Info.DriveDisc;
@@ -901,6 +947,20 @@ namespace godot
 		return Image::create_from_data(Width, Height, false, Image::FORMAT_RGBA8, Data);
 	}
 
+	Ref<Image> XenoCore::movie_subtitle_image() const
+	{
+		std::vector<uint8_t> Rgba;
+		int Width = 0, Height = 0;
+		if (!Session.MovieSubtitleImage(Rgba, Width, Height))
+		{
+			return Ref<Image>();
+		}
+		PackedByteArray Data;
+		Data.resize(static_cast<int64_t>(Rgba.size()));
+		std::memcpy(Data.ptrw(), Rgba.data(), Rgba.size());
+		return Image::create_from_data(Width, Height, false, Image::FORMAT_RGBA8, Data);
+	}
+
 	Ref<Image> XenoCore::take_screen_picture(const Ref<Image>& image, int taken)
 	{
 		ERR_FAIL_COND_V(image.is_null(), Ref<Image>());
@@ -922,6 +982,11 @@ namespace godot
 	void XenoCore::set_lazy_textures(bool lazy)
 	{
 		Session.SetLazyTextures(lazy);
+	}
+
+	void XenoCore::forget_texture(const String& key)
+	{
+		Session.ForgetTexture(key.utf8().get_data());
 	}
 
 	void XenoCore::mark_texture_ready(const String& key)
@@ -982,8 +1047,36 @@ namespace godot
 		}
 		else
 		{
-			const PackedByteArray Bytes = ReadPackBytes(Job.Path);
-			if (Bytes.size() >= 32 && Bytes[0] == 'X' && Bytes[1] == 'B' && Bytes[2] == 'C' && Bytes[3] == '7')
+			// A whole frame of an archive (tools/pack_frames.py): "<archive>/<hash>-t<table>.webp" reads <hash>.webp and
+			// recolours it by the table (Xeno::WholeFramePictureEntry, RecolourWholeFrame).
+			int Table = 0;
+			const std::string Entry = Xeno::WholeFramePictureEntry(Job.Path, Table);
+			const PackedByteArray Bytes = ReadPackBytes(Entry);
+			if (Bytes.size() >= 12 && Bytes[0] == 'R' && Bytes[1] == 'I' && Bytes[2] == 'F' && Bytes[3] == 'F' && Bytes[8] == 'W' && Bytes[9] == 'E')
+			{
+				Made.instantiate();
+				if (Made->load_webp_from_buffer(Bytes) != OK)
+				{
+					Made = Ref<Image>();
+				}
+				else
+				{
+					Made->convert(Image::FORMAT_RGBA8);
+					if (Table != 0)
+					{
+						PackedByteArray Data = Made->get_data();
+						if (!Xeno::RecolourWholeFrame(Table, Data.ptrw(), static_cast<std::size_t>(Data.size() / 4)))
+						{
+							Made = Ref<Image>();
+						}
+						else
+						{
+							Made = Image::create_from_data(Made->get_width(), Made->get_height(), false, Image::FORMAT_RGBA8, Data);
+						}
+					}
+				}
+			}
+			else if (Bytes.size() >= 32 && Bytes[0] == 'X' && Bytes[1] == 'B' && Bytes[2] == 'C' && Bytes[3] == '7')
 			{
 				// A pack picture (XBC7: 32-byte header + zlib of BC7 levels) straight into a compressed texture, level 0.
 				const int Width = static_cast<int>(Bytes.decode_u32(8)), Height = static_cast<int>(Bytes.decode_u32(12));
@@ -993,7 +1086,16 @@ namespace godot
 					Raw = Raw.decompress(Bytes.decode_u32(24), FileAccess::COMPRESSION_DEFLATE);
 				}
 				const int64_t Level = static_cast<int64_t>((Width + 3) / 4) * ((Height + 3) / 4) * 16;
-				if (Raw.size() >= Level)
+				if ((Bytes.decode_u32(28) & 2) != 0 && Raw.size() > Level)
+				{
+					// Flag 2 (tools/to_xbc7.gd --mips, the world map's ground charts): its whole mipmap chain as Godot made it.
+					Made = Image::create_from_data(Width, Height, true, Image::FORMAT_BPTC_RGBA, Raw);
+					if (Made.is_valid() && (Made->is_empty() || !Made->has_mipmaps()))
+					{
+						Made = Ref<Image>();
+					}
+				}
+				if (Made.is_null() && Raw.size() >= Level)
 				{
 					Made = Image::create_from_data(Width, Height, false, Image::FORMAT_BPTC_RGBA, Raw.slice(0, Level));
 				}
@@ -1036,24 +1138,29 @@ namespace godot
 		ClassDB::bind_method(D_METHOD("vram_of", "source"), &XenoCore::vram_of);
 		ClassDB::bind_method(D_METHOD("vram_stamp", "source"), &XenoCore::vram_stamp);
 		ClassDB::bind_method(D_METHOD("movie_image"), &XenoCore::movie_image);
+		ClassDB::bind_method(D_METHOD("movie_subtitle_image"), &XenoCore::movie_subtitle_image);
 		ClassDB::bind_method(D_METHOD("take_screen_picture", "image", "taken"), &XenoCore::take_screen_picture);
 		ClassDB::bind_method(D_METHOD("set_lazy_textures", "lazy"), &XenoCore::set_lazy_textures);
 		ClassDB::bind_method(D_METHOD("mark_texture_ready", "key"), &XenoCore::mark_texture_ready);
+		ClassDB::bind_method(D_METHOD("forget_texture", "key"), &XenoCore::forget_texture);
 		ClassDB::bind_method(D_METHOD("wanted_textures"), &XenoCore::wanted_textures);
 		ClassDB::bind_method(D_METHOD("texture_job", "key"), &XenoCore::texture_job);
 		ClassDB::bind_method(D_METHOD("build_job", "job"), &XenoCore::build_job);
 		ClassDB::bind_method(D_METHOD("take_built", "job"), &XenoCore::take_built);
 		ClassDB::bind_method(D_METHOD("open", "games_folder", "translation_image"), &XenoCore::open, DEFVAL(String()));
+		ClassDB::bind_method(D_METHOD("set_voices", "choice"), &XenoCore::set_voices);
 		ClassDB::bind_method(D_METHOD("language"), &XenoCore::language);
 		ClassDB::bind_method(D_METHOD("survey_discs", "folder"), &XenoCore::survey_discs);
 		ClassDB::bind_method(D_METHOD("open_messages"), &XenoCore::open_messages);
 		ClassDB::bind_method(D_METHOD("set_pack", "folder"), &XenoCore::set_pack);
+		ClassDB::bind_method(D_METHOD("pack_part_roots"), &XenoCore::pack_part_roots);
 		ClassDB::bind_method(D_METHOD("pack_pictures"), &XenoCore::pack_pictures);
 		ClassDB::bind_method(D_METHOD("set_options", "hd", "original_shadows", "soft_shadows", "hd_sprites"), &XenoCore::set_options, DEFVAL(true));
 		ClassDB::bind_method(D_METHOD("page_image", "key"), &XenoCore::page_image);
 		ClassDB::bind_method(D_METHOD("texel_kinds", "key"), &XenoCore::texel_kinds);
 		ClassDB::bind_method(D_METHOD("enter_field", "map"), &XenoCore::enter_field);
 		ClassDB::bind_method(D_METHOD("enter_field_keeping", "map"), &XenoCore::enter_field_keeping);
+		ClassDB::bind_method(D_METHOD("enter_world_map", "story", "scene", "entrance"), &XenoCore::enter_world_map);
 		ClassDB::bind_method(D_METHOD("set_alias_index", "path"), &XenoCore::set_alias_index);
 		ClassDB::bind_method(D_METHOD("set_alias_table", "path"), &XenoCore::set_alias_table);
 		ClassDB::bind_method(D_METHOD("alias_table_rows"), &XenoCore::alias_table_rows);

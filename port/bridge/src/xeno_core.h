@@ -25,6 +25,8 @@ namespace godot
 	public:
 		/** USA disc 1 from the folder, or with translation_image (a .cue or .bin) the translation's disc 1 (FSession::Open). */
 		String open(const String& games_folder, const String& translation_image = String());
+		/** Before open: "ja" or "en", a translation's movies and battles with the undub's or the USA's voices; empty: its own (FSession::SetVoices). */
+		void set_voices(const String& choice);
 		/** "en", or the translation's language ("ru"). */
 		String language() const;
 		/**
@@ -35,6 +37,7 @@ namespace godot
 		/** The field's open message windows, frontmost first: {map, index, codes (PackedByteArray, the whole message)}. */
 		Array open_messages() const;
 		String set_pack(const String& folder);
+		Dictionary pack_part_roots() const;
 		int pack_pictures() const;
 		void set_options(bool hd, bool original_shadows, bool soft_shadows, bool hd_sprites = true);
 		/** A "page:" surface's texture page with the pack's pictures laid in (RGBA8, PageScale * 256 square). */
@@ -47,6 +50,8 @@ namespace godot
 		String enter_field(int map);
 		/** The game as it stands (a state loaded) entering field map N (for checks: a map at that point of the story). */
 		String enter_field_keeping(int map);
+		/** The world map entered directly (FSession::EnterWorldMap; for checks: worldmap=<story>:<scene>:<arrival>). */
+		String enter_world_map(int story, int scene, int entrance);
 		/** The original texels of the pack's pictures (FSession::SetAliasIndex): pictures found by content; empty path: off. */
 		String set_alias_index(const String& path);
 		/** The table of pictures found by content, hashes only (FSession::SetAliasTable); empty path: off. */
@@ -135,6 +140,11 @@ namespace godot
 		/** The movie's picture on screen (RGBA8), null when none shows. */
 		Ref<Image> movie_image() const;
 		/**
+		 * The subtitle line over the movie's picture (RGBA8 of the picture's own size, transparent but for the line, colour
+		 * premultiplied by alpha), null when none shows; info "movie_subtitle" changes whenever it does.
+		 */
+		Ref<Image> movie_subtitle_image() const;
+		/**
 		 * The picture of the screen the field took (its count of pictures taken), given as the frame the window showed last:
 		 * kept for the screen's pixels the field copies into VRAM, and returned with its black pixels transparent (an opaque
 		 * picture's black lets what lies below through).
@@ -144,6 +154,7 @@ namespace godot
 		/** Lazy pictures: the bridge draws from the pack only what is ready, and asks for the rest. */
 		void set_lazy_textures(bool lazy);
 		void mark_texture_ready(const String& key);
+		void forget_texture(const String& key);
 		PackedStringArray wanted_textures();
 		/** A picture to load on a worker thread: a "page:" key (what it needs taken now) or a pack picture's path; returns the job. */
 		int texture_job(const String& key);

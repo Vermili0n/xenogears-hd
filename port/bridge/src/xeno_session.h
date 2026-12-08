@@ -196,6 +196,17 @@ namespace Xeno
 	/** Texels across a texture page the pack's pictures are laid into: the page's 256 times this. */
 	inline constexpr int PageScale = 4;
 
+	/**
+	 * Whole frames from an archive (tools/pack_frames.py, format 1; XENO_WHOLE_FRAMES may name one): a picture's key is
+	 * "<archive>/<hash>.webp", or "<archive>/<hash>-t<table>.webp" for the stored picture recoloured by a table of the
+	 * archive's tables.txt. WholeFramePictureEntry gives the entry to read ("<archive>/<hash>.webp") and the table (0 none);
+	 * RecolourWholeFrame applies a table to RGBA rows in place (pack_frames.py's rule, integers: each pixel with alpha
+	 * over 0 shifted by its nearest table colour's shift, the first on a tie, clamped; alpha 0 becomes (0, 0, 0, 0)).
+	 * The tables are read as XENO_WHOLE_FRAMES is (the session's start), before any picture is asked for.
+	 */
+	std::string WholeFramePictureEntry(const std::string& Key, int& Table);
+	bool RecolourWholeFrame(int Table, uint8_t* Rgba, std::size_t Pixels);
+
 	/** How the drawing is made. */
 	struct FDrawOptions
 	{
@@ -267,6 +278,20 @@ namespace Xeno
 		 * nothing from the pack.
 		 */
 		int SpritePieces = 0, SpriteHd = 0, SpritePartial = 0, SpriteVram = 0;
+		/** Field characters drawn as a whole frame's picture (XENO_WHOLE_FRAMES), their pieces counted in SpriteHd. */
+		int WholeFrames = 0;
+		/** The field's and the battle stage's polygons drawn from the ground's charts (XENO_GROUND; a battle's counted since 08.12.2026). */
+		int GroundDrawn = 0;
+		/** Polygons that had a chart but were drawn today's way: cut-outs (a transparent texel among their own, 08.12.2026). */
+		int GroundCutOut = 0;
+		/**
+		 * The world map's terrain triangles of the last BuildWorld under XENO_WORLD_GROUND: drawn from the ground's charts,
+		 * left to today's path as dynamic (the block's mask, or a block without a chart), whose cell's word did not give
+		 * the triangle's tile (today's path), and whose chart was still loading (today's path meanwhile).
+		 */
+		int WorldChartDrawn = 0, WorldChartDynamic = 0, WorldChartFailed = 0, WorldChartWaiting = 0;
+		/** Of the dynamic ones, those drawn from VRAM with their tile sampled smooth (FlagTileSmooth). */
+		int WorldChartSmooth = 0;
 		/** Of the sprite pieces not wholly from the pack: no tracked upload under them at all; every upload under them in the pack. */
 		int SpriteNoUpload = 0, SpriteAllInPack = 0;
 		/** Sprite pieces cut along uploads whose parts leave some of their texels uncovered (drawn with holes). */
@@ -337,6 +362,11 @@ namespace Xeno
 		int MoviePicture = 0, MovieFrame = 0, MovieWidth = 0, MovieHeight = 0, MovieView = -1;
 		/** The movie the picture shown is of (its disc, 1 or 2, 0 none; its number in the disc's movie group, -1 none) and its frame number. */
 		int MovieDisc = 0, MovieNumber = -1, MovieShownFrame = 0;
+		/**
+		 * The subtitle line over the movie picture shown (FSession::MovieSubtitleImage): 0 none, otherwise a count that
+		 * changes whenever the line shown does (a line shown again after none, or after a state loaded, counts anew).
+		 */
+		int MovieSubtitle = 0;
 		/** The disc the movie is of as the display keys replacements ("usa.disc1", "rus.disc1", "rus.disc2"); empty: none shows. */
 		std::string MovieSource;
 		/** The disc in the drive (1 or 2, 0 before a session), as DiscId names it, and its image's file. */
@@ -470,6 +500,15 @@ namespace Xeno
 		 * its data as it is and its program's own changes the core lacks (OpenTranslation).
 		 */
 		std::string Open(const std::string& GamesFolder, const std::string& TranslationImage = {});
+		/**
+		 * The voices from another disc, before Open: "ja" the undub's Japanese voices, "en" the USA release's English, empty
+		 * (or anything else) the disc played's own. Only for a translation played (the Russian text with the undub's voices):
+		 * Open looks for the original's discs where the drive looks for a disc, never a patched copy, and the session reads
+		 * the movies (picture and sound) and the battle voices from them; a disc not found is no error.
+		 */
+		void SetVoices(const std::string& Choice);
+		/** The voice discs Open found and holds (0 to 2). */
+		int VoiceDiscsHeld() const;
 		/** The text the game plays: "en" (USA disc 1) or the translation's ("ru"); empty before Open. */
 		const std::string& Language() const;
 		/** A message window open in the field, as the core holds it. */
@@ -495,6 +534,9 @@ namespace Xeno
 		bool HoldsFieldMap(int Number) const;
 		/** Reads the names of a Beetle PSX HW texture pack's pictures (.bc7 and .png); an error, or empty. */
 		std::string SetPack(const std::string& Folder);
+		/** What SetPack took from the release's one zip (FImpl::TakePackParts): the whole frames' root, the ground's roots
+		 *  (';'), the world map ground's root; empty where it took none (a variable set, or the zip has no such part). */
+		std::array<std::string, 3> PackPartRoots() const;
 		/**
 		 * Reads the names of the pack's whole-page pictures (the user's core's -texture-replacements-pages: a texture page,
 		 * 256 rows of its width in units, and the CLUT), the last resort for sprite pieces; an error, or empty.
@@ -508,6 +550,9 @@ namespace Xeno
 		 * own texels through its CLUT, each upload with a picture in the pack laid over them as Beetle scales it.
 		 */
 		std::vector<uint8_t> PageImage(const std::string& Key, int& Size) const;
+		/** Whether a polygon's texels, U0..U1 x V0..V1 of a texture view ("page:" key's view) in the scene's VRAM, hold a
+		 *  transparent texel: a cut-out, never drawn from a ground chart (XENO_GROUND). For audits (pack_sweep). */
+		bool TexelsCutOut(uint32_t View, int U0, int V0, int U1, int V1);
 		/** What PageImage builds from, taken now (on the game's thread); BuildPage builds it anywhere, from that alone. */
 		FPageJob PageJob(const std::string& Key) const;
 		static std::vector<uint8_t> BuildPage(const FPageJob& Job, const FReadPicture& Reader, int& Size);
@@ -529,6 +574,8 @@ namespace Xeno
 		 */
 		void SetLazyTextures(bool bLazy);
 		void MarkTextureReady(const std::string& Key);
+		/** The display dropped a picture (one not used for some scenes: the ground's charts, whole frames): asked for again when needed. */
+		void ForgetTexture(const std::string& Key);
 		/** The "page:" textures are the map's: a new scene's are not ready until loaded again. */
 		void ForgetReadyPages();
 		/** The pictures asked for since the last call and not ready: "page:" keys and pack picture paths. */
@@ -668,8 +715,22 @@ namespace Xeno
 		 * the 2D layer places it: scaled to the height, centred), for the field's picture Taken (FFieldCover::Taken).
 		 */
 		void SetScreenPicture(int Taken, const uint8_t* Rgba, int Width, int Height);
-		/** The movie's picture on screen as RGBA rows (alpha 255); false when no movie shows one. */
+		/** The movie's picture on screen as RGBA rows (alpha 255), without its subtitle line; false when no movie shows one. */
 		bool MovieImage(std::vector<uint8_t>& Rgba, int& Width, int& Height) const;
+		/**
+		 * The subtitle line over the movie's picture on screen (the undub's, MovieSubtitles.h), as a picture of the movie
+		 * picture's own size: RGBA rows, transparent but for the line, its colour already multiplied by its alpha, so the
+		 * display draws it with the movie's own mesh over the movie's picture or its replacement video; false when no line
+		 * shows (FFrameInfo::MovieSubtitle 0).
+		 */
+		bool MovieSubtitleImage(std::vector<uint8_t>& Rgba, int& Width, int& Height) const;
+		/**
+		 * XENO_MOVIE_SUBTITLE_TEST's made-up line (for measuring only) at a movie frame, over a picture of that size: false in
+		 * its gaps; otherwise its number (it changes every 60 movie frames: lines on frames 10 to 49 of each 60, none on the
+		 * others) and its rectangle in the picture (X, Y, width, height: 32 pixels in from each side, 32 high, its bottom
+		 * 16 above the picture's), every pixel of it covered.
+		 */
+		static bool TestSubtitleLine(uint32_t MovieFrame, int Width, int Height, int& Line, int (&Rect)[4]);
 
 		/** The scenery and the characters (sprites, shadows, particles) in Godot's view space. */
 		void BuildWorld(std::vector<FSurface>& Out);

@@ -44,7 +44,8 @@ add_executable(pack_sweep src/pack_sweep.cpp src/xeno_session.cpp src/xeno_trans
 target_link_libraries(pack_sweep PRIVATE WeltallCore)
 
 # The world map entered directly at each era's arrivals and each cutscene scene, headless: core errors and what is drawn.
-add_executable(world_sweep src/world_sweep.cpp src/xeno_session.cpp src/xeno_translation.cpp src/xeno_discs.cpp)
+# XENO_WORLD_DUMP: it reads the pack's BC7 pictures itself (bc7decomp) for the dumped pages.
+add_executable(world_sweep src/world_sweep.cpp src/xeno_session.cpp src/xeno_translation.cpp src/xeno_discs.cpp third_party/bc7decomp/bc7decomp.cpp)
 target_link_libraries(world_sweep PRIVATE WeltallCore)
 
 # The Battling arena entered directly (every opponent) headless, as Weltall's arena audit enters it; and where the story starts it.
