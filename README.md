@@ -66,6 +66,12 @@ There is a native Android port, made and maintained by [thousandwheels-coder](ht
 
 Download it from [that repository's Releases](https://github.com/thousandwheels-coder/xenogears-hd-android/releases); the setup steps are in its `android/README_ANDROID.md`. I do not build or test the Android version myself, so questions about it are best asked there.
 
+## HD movies
+
+The game's movies can be replaced by HD ones too. [Nicleox](https://github.com/Nicleox) made a tool for it: [xenogears-hd-fmv](https://github.com/Nicleox/xenogears-hd-fmv). It takes the 29 movies of both discs from your own disc images, upscales them 4 times (1280×896) and writes them where the game looks for replacement movies; the game then plays them in step with its own movie, and the movie subtitles, on the discs that have them, are drawn over them. By its author's numbers it takes about 40 minutes on an RTX 4090 laptop and about 830 MB of disk. As here, no game files are in that repository: the movies are made from your own discs.
+
+The steps are in that repository's README. I have not run the tool myself, so questions about it are best asked there ([issue #8](https://github.com/Vermili0n/xenogears-hd/issues/8) is where it was announced).
+
 ## Controls
 
 | Key | What it does |
