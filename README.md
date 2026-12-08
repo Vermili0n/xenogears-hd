@@ -128,6 +128,7 @@ Plainly:
 - Not everything was redrawn well. Bart, for one, turned out to be hard.
 - Some sprites may be off in colour: the same character can come out in slightly different shades from frame to frame.
 - Some characters and monsters stay in their original pixels in places: the pack has no pictures for them.
+- The game has not been played through in 1.9. The beginning, separate scenes and saves from different places were checked by eye, and an automatic sweep went over 730 maps. If somewhere a character is in pieces, the ground has a seam or a black patch shows, press F6 there and attach the report folder to an issue.
 - 2,163 of the 47,889 sprite frames cannot be built whole from the disc's data and stay in pieces: some crowd sets, a few sets that load their pictures from elsewhere, one variant of a robot, Ramsus's set.
 - The sea's surf on the world map stays soft: the pack has no full set of its animated tiles.
 - The sun's shadows keep hard edges.
