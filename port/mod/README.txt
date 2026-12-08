@@ -3,8 +3,8 @@ XENOGEARS HD — how to play
 
 The HD pack. Download XenogearsHD_pack.zip (18.5 GB) and put it AS IT IS next to Play.cmd (or into the pack
 folder). Do not unpack it: since 1.9 it holds the HD pictures, the whole frames and the ground, and the game reads it in
-place. An unpacked pack folder from 1.8 must go: delete the pack folder's old pictures (while the folder holds them, the
-game takes the folder, and the characters stay in pieces and the ground keeps its seams). Links:
+place, also when an unpacked pack folder from 1.8 is still there (that folder is then not used; delete it to free the
+disk). Unpacked, the new archive has no whole frames and no ground, and the game says so in a line over the picture. Links:
    https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/XenogearsHD_pack.zip
    mirror: https://drive.google.com/file/d/1YDdp8Z_BPnRCgyAuMYRyH30flTckT9Gc/view?usp=sharing
 If the link no longer works, the current one is on the project's page: https://github.com/Vermili0n/xenogears-hd

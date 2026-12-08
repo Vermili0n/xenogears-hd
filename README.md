@@ -40,7 +40,7 @@ XenogearsHD\
     ...
 ```
 
-**If you played 1.8 with the pack unpacked:** delete the old `pack` folder (or move it out of `XenogearsHD`). While `pack` holds unpacked pictures, the game takes that folder, and an unpacked folder has no whole frames and no ground: characters stay in pieces and the ground keeps its seams. Unpacking the new archive gives the same result, so leave it zipped.
+**If you played 1.8 with the pack unpacked:** just put the new archive in; the game takes it and leaves the old `pack` folder unused. You may delete the old folder to free the disk. Do not unpack the new archive: unpacked, it has no whole frames and no ground (characters in pieces, seams on the ground), and the game says so with a line over the picture.
 
 SHA-256 of the archive: `29fbd7c5c5aa996c1c6deec0d0f036f707d1665c5afb05899ca69b17682fc87c`
 

@@ -253,6 +253,9 @@ var unattended := false
 var failed_to_start := false
 ## The pack's folder was missing or empty: the original's pictures, said once the game runs.
 var pack_missing := false
+## The pack in use gives no whole frames and no ground (1.8's unpacked folder or zip, or the one zip unpacked) and no
+## XENO_* variable gives them: a line says so once, as the game starts (_read_pack).
+var pack_old := false
 ## The movies' replacements (_follow_movie): movies=<folder>, in it <disc>/<NN>.ogv as the bridge names the movie
 ## (info.movie_source, e.g. usa.disc1; info.movie_number, the movie's number in its disc's movie group, two digits) and
 ## beside it <NN>.txt, the video's time for the movie's frames ("offset=<s>", "rate=<x>": video time = offset + rate x
@@ -535,6 +538,7 @@ const UI_EN := {
 	"\n\n(Закройте это окно.)": "\n\n(Close this window.)",
 	# The notes.
 	"HD-текстур нет (папка pack): игра идёт с оригинальной графикой PlayStation": "No HD textures (the pack folder): the game runs with the original PlayStation graphics",
+	"Этот HD-пак старый или распакованный: персонажи остаются кусками, на земле видны швы. Положите новый XenogearsHD_pack.zip рядом с Play.cmd и не распаковывайте его": "This HD pack is the old one or unpacked: characters stay in pieces and the ground has seams. Put the new XenogearsHD_pack.zip next to Play.cmd and do not unpack it",
 	"Диск %d найден — нажмите «подтвердить» (X), и игра пойдёт дальше": "Disc %d found: press Confirm (X) and the game goes on",
 	"русского перевода": "of the Russian translation",
 	"Нужен диск %d %s: положите его образ (BIN+CUE или CHD, имя любое) в папку\n%s — игра найдёт его сама": "Disc %d %s is needed: put its image (BIN+CUE or CHD, any name) into the folder\n%s and the game will find it by itself",
@@ -696,6 +700,11 @@ func _ready() -> void:
 			push_warning("xeno: " + pack_error + ": the original's pictures")
 			hd = false
 			pack_missing = true
+		elif core.has_method("pack_part_roots"):
+			# A pack without the whole frames and the ground (and no variable naming them): it is an old or unpacked one.
+			var parts: Dictionary = core.pack_part_roots()
+			pack_old = (String(parts["frames"]) + String(parts["ground"])).is_empty() and OS.get_environment("XENO_WHOLE_FRAMES").is_empty() \
+				and OS.get_environment("XENO_GROUND").is_empty()
 	core.set_options(hd, blob or not lit, lit, hd_sprites)
 	print("xeno: hd %s, sprites from the pack %s" % [hd, hd_sprites])
 	if error.is_empty():
@@ -1084,6 +1093,9 @@ func _process(delta: float) -> void:
 		if pack_missing:
 			_show_note(_t("HD-текстур нет (папка pack): игра идёт с оригинальной графикой PlayStation"))
 			note_until = Time.get_ticks_msec() + 10000
+		elif pack_old:
+			_show_note(_t("Этот HD-пак старый или распакованный: персонажи остаются кусками, на земле видны швы. Положите новый XenogearsHD_pack.zip рядом с Play.cmd и не распаковывайте его"))
+			note_until = Time.get_ticks_msec() + 12000
 	elif last_process > 0:
 		longest_gap = maxi(longest_gap, now - last_process)
 		# A wait longer than the sound's lead: the device ran out of sound (and the game's clock dropped the time).
@@ -2228,6 +2240,9 @@ func _show_note(text: String) -> void:
 	if not notes_shown:
 		return
 	note.text = text
+	# Wrapped to the window's width (a long line, the old pack's, ran off a small window's edge).
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.size = Vector2(get_viewport().get_visible_rect().size.x - 32.0, 0.0)
 	note.visible = true
 	note_until = Time.get_ticks_msec() + 3000
 
@@ -2508,8 +2523,21 @@ func _read_pack() -> String:
 	var error := ""
 	pack_read = false
 	var zipped := _pack_zip()
+	# 1.9: the one pack zip (it holds the whole frames and the ground) wins over an unpacked pack folder beside it: a
+	# player who puts the new zip next to 1.8's folder gets all of it. A zip without those parts (1.8's) changes nothing.
+	var opened := false
+	if zipped.is_empty() and not pack_path.to_lower().ends_with(".zip") and core.has_method("pack_part_roots"):
+		for candidate in [pack_path.path_join(PACK_ZIP_PUBLISHED), pack_path.get_base_dir().path_join(PACK_ZIP_PUBLISHED), pack_path + ".zip"]:
+			if not FileAccess.file_exists(candidate) or not core.set_pack(candidate).is_empty() or core.pack_pictures() <= 0:
+				continue
+			var parts: Dictionary = core.pack_part_roots()
+			if not (String(parts["frames"]) + String(parts["ground"])).is_empty():
+				zipped = candidate
+				opened = true
+				print("xeno: the pack zip ", candidate, " holds the whole frames and the ground: it is read, not the unpacked folder")
+			break
 	if not zipped.is_empty():
-		error = core.set_pack(zipped)
+		error = "" if opened else core.set_pack(zipped)
 		pack_read = error.is_empty() and core.pack_pictures() > 0
 		if error.is_empty() and not pack_read:
 			error = "no pictures in the pack zip " + zipped
