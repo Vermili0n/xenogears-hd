@@ -28,7 +28,7 @@ English: [README.md](README.md)
 
 ### Шаг 2. Скачайте HD-пак
 
-Скачайте `XenogearsHD_pack.zip` (18,5 ГБ): [прямая ссылка](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/XenogearsHD_pack.zip) или зеркало на [Google Диске](https://drive.google.com/file/d/1YDdp8Z_BPnRCgyAuMYRyH30flTckT9Gc/view?usp=sharing) (Диск на сутки закрывает скачивание, если файл качают слишком часто). На GitHub его нет: он слишком большой.
+Скачайте `XenogearsHD_pack.zip` (18,5 ГБ): [прямая ссылка](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v1.9/XenogearsHD_pack.zip) или зеркало на [Google Диске](https://drive.google.com/drive/folders/1iDPGPwMzi1GitigT3qMSdxENhRjSD68R?usp=sharing) (Диск на сутки закрывает скачивание, если файл качают слишком часто). На GitHub его нет: он слишком большой.
 
 С версии 1.9 пак — один архив, в котором всё: HD-картинки, целиком перерисованные кадры персонажей и монстров и земля полей, боёв и карты мира без швов. **Не распаковывайте его.** Положите `XenogearsHD_pack.zip` как есть в папку `XenogearsHD` из шага 1, рядом с `Play.cmd` (или в её папку `pack`). Игра читает его прямо из архива: ни распаковки, ни ожидания при первом запуске.
 

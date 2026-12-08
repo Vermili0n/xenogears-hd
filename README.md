@@ -28,7 +28,7 @@ Unpack the archive anywhere. A folder named `XenogearsHD` appears — that is th
 
 ### Step 2. Download the HD pack
 
-Download `XenogearsHD_pack.zip` (18.5 GB): [direct link](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/XenogearsHD_pack.zip), or the mirror on [Google Drive](https://drive.google.com/file/d/1YDdp8Z_BPnRCgyAuMYRyH30flTckT9Gc/view?usp=sharing) (Drive stops downloads for a day when a file is downloaded too often). It is not on GitHub: it is too big.
+Download `XenogearsHD_pack.zip` (18.5 GB): [direct link](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v1.9/XenogearsHD_pack.zip), or the mirror on [Google Drive](https://drive.google.com/drive/folders/1iDPGPwMzi1GitigT3qMSdxENhRjSD68R?usp=sharing) (Drive stops downloads for a day when a file is downloaded too often). It is not on GitHub: it is too big.
 
 Since 1.9 the pack is one archive with everything in it: the HD pictures, the characters' and monsters' frames redrawn whole, and the ground of the field, the battles and the world map without seams. **Do not unpack it.** Put `XenogearsHD_pack.zip` as it is into the `XenogearsHD` folder from step 1, next to `Play.cmd` (or into its `pack` folder). The game reads it in place: no unpacking, no waiting on the first run.
 
