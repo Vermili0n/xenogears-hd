@@ -5,6 +5,7 @@
 //   map -1: the console powered on (notice, opening movie, title).
 //   mash: buttons held every other frame (0x4000 = Cross, as session_smoke's fifth argument); heard=0 keeps the sound
 //   unheard as every scripted run does (no WAV), to compare the game's state in both.
+// XENO_TRANSLATION=<image> plays the translation; XENO_VOICES=ja|en its movies' and battles' voices from another disc.
 
 #include "xeno_session.h"
 
@@ -81,7 +82,13 @@ int main(int Argc, char** Argv)
 	// XENO_TRANSLATION=<image>: the translation's disc (FSession::Open), its sound its own; XENO_USA_SOUND=1: its sound
 	// from USA disc 1 in the folder, as before (to compare the two).
 	const char* Translation = std::getenv("XENO_TRANSLATION");
+	// XENO_VOICES=ja|en: with the translation, the movies' and battles' voices from another disc (FSession::SetVoices).
+	if (const char* Voices = std::getenv("XENO_VOICES"))
+	{
+		Session.SetVoices(Voices);
+	}
 	std::printf("open: '%s' language %s\n", Session.Open(Argv[1], Translation != nullptr ? Translation : "").c_str(), Session.Language().c_str());
+	std::printf("voice discs held: %d\n", Session.VoiceDiscsHeld());
 	// Map -1: the console powered on (the kernel's notice, the opening movie with its sound from the disc, the title).
 	// XENO_CARD=<memory card image>:<slot>: that save loaded instead (the user's world map save, for one).
 	const char* Card = std::getenv("XENO_CARD");
@@ -194,6 +201,10 @@ int main(int Argc, char** Argv)
 			Taken += Vblanks * Xeno::FSession::VblankSeconds() * Rate;
 			TopUp();
 		}
+	}
+	if (const std::string Splice = Session.VoiceSpliceReport(true); !Splice.empty())
+	{
+		std::printf("%s\n", Splice.c_str());
 	}
 	const Xeno::FFrameInfo Info = Session.Info();
 	std::printf("after %d frames: program %d map %d tick %d running %d leader %d at %d %d %d\n", Frame, Info.Program, Info.Map, Info.Tick, Info.bRunning,

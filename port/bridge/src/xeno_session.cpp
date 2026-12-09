@@ -1234,6 +1234,12 @@ namespace Xeno
 		 */
 		std::string VoiceChoice;
 		std::array<FAddedDisc, 2> VoiceDiscs;
+		/**
+		 * "ja": a Japanese voice disc read through the movie splice (Xeno::FMovieSplice: its movies' pictures the played
+		 * disc's of that number, its sound and all else its own), or null where it is read as it is; and why not, for the log.
+		 */
+		std::array<std::shared_ptr<Xeno::FMovieSplice>, 2> VoiceSplices;
+		std::array<std::string, 2> VoiceSpliceWhyNot;
 		/** The game's own saves (SetSaveFolder), given to every session powered on; before the session, which must not outlive it. */
 		std::unique_ptr<FSaveStore> Saves;
 		std::unique_ptr<FGameSession> Session;
@@ -1330,7 +1336,13 @@ namespace Xeno
 			{
 				return Image.Error().Message;
 			}
-			auto Disc = FIso9660::Open(std::move(*Image));
+			return OpenAddedImage(std::move(*Image), Out);
+		}
+
+		/** An image opened as the session reads a disc (OpenAddedDisc): its boot program and index read; an error, or empty. */
+		static std::string OpenAddedImage(FCdImage Image, FAddedDisc& Out)
+		{
+			auto Disc = FIso9660::Open(std::move(Image));
 			if (!Disc)
 			{
 				return Disc.Error().Message;
@@ -7218,6 +7230,24 @@ namespace Xeno
 		 */
 		int MovieDisc = 0, MovieNumber = -1;
 		uint32 MovieShownFrame = 0;
+		/** The movie playing is read through the movie splice (IsMovieSpliced): the played disc's pictures. */
+		bool MovieSpliced = false;
+
+		/**
+		 * Whether movie Number of disc Disc (0 the first) plays from a voice disc read through the movie splice and is
+		 * spliced there: the session reads that movie from the voice disc (MovieDisc is its image) and FMovieSplice spliced it.
+		 */
+		bool IsMovieSpliced(int Disc, int Number) const
+		{
+			if (!Session || Disc < 0 || Disc >= static_cast<int>(VoiceSplices.size()) || !VoiceSplices[static_cast<std::size_t>(Disc)] ||
+				!VoiceDiscs[static_cast<std::size_t>(Disc)].Disc)
+			{
+				return false;
+			}
+			const TResult<FGameDisc> Movie = Session->MovieDisc();
+			return Movie && Movie->Image == &VoiceDiscs[static_cast<std::size_t>(Disc)].Disc->Image() &&
+				VoiceSplices[static_cast<std::size_t>(Disc)]->IsSpliced(Number);
+		}
 		/** The display's pictures of the screen by the field's count of pictures taken: the game screen's 320 x 224 pixels as 15-bit units. */
 		std::unordered_map<int, std::vector<uint16>> ScreenPictures;
 		std::vector<uint16> PatchedVram;
@@ -7237,6 +7267,7 @@ namespace Xeno
 			MoviePictureSeen = 0;
 			MoviePlayerSeen = nullptr;
 			bMovieOverScene = bMovieOverField = false;
+			MovieSpliced = false;
 			MovieDisc = 0;
 			MovieNumber = -1;
 			MovieShownFrame = 0;
@@ -7370,6 +7401,7 @@ namespace Xeno
 				{
 					MovieDisc = Session->DiscNumber() + 1;
 					MovieNumber = Loop->Movie() != nullptr ? static_cast<int>(Session->Kernel().Movie.Number) : static_cast<int>(Running->Movie()->Request().Movie);
+					MovieSpliced = IsMovieSpliced(MovieDisc - 1, MovieNumber);
 				}
 			}
 			if (Player == nullptr)
@@ -7388,6 +7420,13 @@ namespace Xeno
 				if (std::getenv("XENO_MOVIE_SUBTITLE_TEST") != nullptr)
 				{
 					Line = TestSubtitle(Player->FrameNumber(), MovieShown->Width, MovieShown->Height);
+				}
+				// A movie read through the movie splice shows the played disc's pictures, its own subtitles burnt in: no line
+				// of the voice disc's (its subtitle table, the undub Weltall knows) over them, so never two (the test's line
+				// neither: XENO_MOVIE_SUBTITLE_TEST shows it is held back).
+				if (MovieSpliced)
+				{
+					Line = nullptr;
 				}
 				if (Line != MovieSubtitle)
 				{
@@ -7831,22 +7870,34 @@ namespace Xeno
 		I.PlayedNumber = !TranslationImage.empty() ? 0 : DiscNumberOfRelease(Identity->Release) - 1;
 		I.GamesFolder = GamesFolder;
 		I.TranslationImage = TranslationImage;
-		// The voices from another disc (SetVoices), for a translation played: the original's discs of those voices, where
-		// the drive looks for a disc (DiscFolders), the undub's for "ja", the USA's for "en", never a patched copy. One
-		// not found is no error: the voices stay the disc played's own.
+		// The voices from another disc (SetVoices), for a translation played: discs of those voices where the drive looks
+		// for a disc (DiscFolders). "ja": a Japanese voice disc told by its content (FindJapaneseVoiceDisc: the undub
+		// Weltall knows, or a disc of the USA release's program whose battle voices are unlike the English ones of the
+		// translation played, which are the USA's byte for byte); "en": the USA's own disc, never a patched copy. One not
+		// found is no error: the voices stay the disc played's own (VoiceDiscsHeld tells the display).
 		if (!I.VoiceChoice.empty() && !TranslationImage.empty())
 		{
 			const bool bJapanese = I.VoiceChoice == "ja";
 			const std::vector<std::filesystem::path> Folders = I.DiscFolders();
+			const std::filesystem::path English = std::filesystem::u8path(TranslationImage);
 			bool bFound = false;
 			for (int Number = 0; Number < static_cast<int>(I.VoiceDiscs.size()); ++Number)
 			{
-				const Xeno::EOriginalDisc Wanted = bJapanese ? (Number == 0 ? Xeno::EOriginalDisc::UndubDisc1 : Xeno::EOriginalDisc::UndubDisc2)
-					: (Number == 0 ? Xeno::EOriginalDisc::UsaDisc1 : Xeno::EOriginalDisc::UsaDisc2);
 				std::filesystem::path File;
+				std::string How;
 				for (const std::filesystem::path& Folder : Folders)
 				{
-					if (File = Xeno::FindOriginalDisc(Folder, Wanted); !File.empty())
+					if (bJapanese)
+					{
+						Xeno::FVoiceDiscFound Found = Xeno::FindJapaneseVoiceDisc(Folder, Number, English);
+						File = std::move(Found.File);
+						How = std::move(Found.How);
+					}
+					else
+					{
+						File = Xeno::FindOriginalDisc(Folder, Number == 0 ? Xeno::EOriginalDisc::UsaDisc1 : Xeno::EOriginalDisc::UsaDisc2);
+					}
+					if (!File.empty())
 					{
 						break;
 					}
@@ -7855,16 +7906,47 @@ namespace Xeno
 				{
 					continue;
 				}
+				// The Japanese voices over the played disc's movie pictures (its subtitles burnt into them): the voice disc read
+				// through the movie splice with the translation's disc of that number (its first the one played; the second
+				// found as the drive finds it, SurveyDiscs). Without that disc, or where the splice cannot be made, the voice
+				// disc as it is (its own pictures).
 				FImpl::FAddedDisc Opened;
-				if (const std::string Why = FImpl::OpenAddedDisc(File, Opened); !Why.empty())
+				I.VoiceSplices[static_cast<std::size_t>(Number)].reset();
+				I.VoiceSpliceWhyNot[static_cast<std::size_t>(Number)].clear();
+				if (bJapanese)
 				{
-					std::fprintf(stderr, "xeno: voice disc %d at %s cannot be used: %s\n", Number + 1, FImpl::Utf8Of(File).c_str(), Why.c_str());
-					continue;
+					std::filesystem::path Played = Number == 0 ? English : std::filesystem::path();
+					for (const std::filesystem::path& Folder : Folders)
+					{
+						if (Played.empty())
+						{
+							Played = Xeno::SurveyDiscs(Folder).First(Xeno::EDiscKind::RussianDisc2);
+						}
+					}
+					std::string Why = Played.empty() ? std::string("the translation's disc 2 was not found at the start") : std::string();
+					std::shared_ptr<Xeno::FMovieSplice> Splice = Played.empty() ? nullptr : Xeno::FMovieSplice::Make(File, Played, Why);
+					if (Splice)
+					{
+						Why = FImpl::OpenAddedImage(FCdImage(Splice, CdSector::RawSize, 0), Opened);
+						Splice = Why.empty() ? Splice : nullptr;
+					}
+					I.VoiceSplices[static_cast<std::size_t>(Number)] = Splice;
+					I.VoiceSpliceWhyNot[static_cast<std::size_t>(Number)] = Why;
+				}
+				if (!Opened.Index)
+				{
+					Opened = FImpl::FAddedDisc();
+					if (const std::string Why = FImpl::OpenAddedDisc(File, Opened); !Why.empty())
+					{
+						std::fprintf(stderr, "xeno: voice disc %d at %s cannot be used: %s\n", Number + 1, FImpl::Utf8Of(File).c_str(), Why.c_str());
+						continue;
+					}
 				}
 				Opened.File = FImpl::Utf8Of(File);
 				I.VoiceDiscs[static_cast<std::size_t>(Number)] = std::move(Opened);
 				bFound = true;
-				std::fprintf(stderr, "xeno: voice disc %d (%s): %s\n", Number + 1, bJapanese ? "Japanese" : "English", I.VoiceDiscs[static_cast<std::size_t>(Number)].File.c_str());
+				std::fprintf(stderr, "xeno: voice disc %d (%s): %s%s\n", Number + 1, bJapanese ? "Japanese" : "English", I.VoiceDiscs[static_cast<std::size_t>(Number)].File.c_str(),
+					How.empty() ? "" : (" (" + How + ")").c_str());
 			}
 			if (!bFound)
 			{
@@ -7887,6 +7969,39 @@ namespace Xeno
 			Held += Voice.Index ? 1 : 0;
 		}
 		return Held;
+	}
+
+	std::string FSession::VoiceSpliceReport(bool bWait) const
+	{
+		const FImpl& I = *Impl;
+		std::string Report;
+		if (I.VoiceChoice != "ja")
+		{
+			return Report;
+		}
+		for (std::size_t Number = 0; Number < I.VoiceDiscs.size(); ++Number)
+		{
+			if (!I.VoiceDiscs[Number].Index)
+			{
+				continue;
+			}
+			std::string Line = "voice disc " + std::to_string(Number + 1) + " movies: ";
+			if (const std::shared_ptr<Xeno::FMovieSplice>& Splice = I.VoiceSplices[Number])
+			{
+				std::vector<Xeno::FSplicedMovie> Movies;
+				if (!Splice->Results(Movies, bWait))
+				{
+					return std::string();
+				}
+				Line += Xeno::FMovieSplice::Summary(Movies);
+			}
+			else
+			{
+				Line += "not spliced, the voice disc's own pictures: " + I.VoiceSpliceWhyNot[Number];
+			}
+			Report += (Report.empty() ? "" : "\n") + Line;
+		}
+		return Report;
 	}
 
 	std::string FSession::Restart()

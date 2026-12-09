@@ -9,7 +9,9 @@ HD-пак. Скачайте XenogearsHD_pack.zip (18,5 ГБ) и положите
    зеркало: https://drive.google.com/drive/folders/1iDPGPwMzi1GitigT3qMSdxENhRjSD68R?usp=sharing
 Если ссылка перестала работать, действующая — на странице проекта: https://github.com/Vermili0n/xenogears-hd
 Другое имя или место: Play.cmd pack=<файл>.zip
-Озвучка с русским текстом: Play.cmd voices=ja (диски undub в Games) или voices=en (американские диски в Games).
+Озвучка с русским текстом: Play.cmd voices=ja (диски undub в Games, в том числе распространённый «UNDUB 2.0»; ролики
+остаются с русской картинкой и субтитрами поверх японского звука; undub не найден - об этом скажет строка) или
+voices=en (американские диски в Games).
 Без пака игра идёт с оригинальной графикой PlayStation.
 
 1. Положите образ диска игры в папку Games (рядом с этим файлом).

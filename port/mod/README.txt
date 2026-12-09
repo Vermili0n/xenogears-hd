@@ -9,7 +9,9 @@ disk). Unpacked, the new archive has no whole frames and no ground, and the game
    mirror: https://drive.google.com/drive/folders/1iDPGPwMzi1GitigT3qMSdxENhRjSD68R?usp=sharing
 If the link no longer works, the current one is on the project's page: https://github.com/Vermili0n/xenogears-hd
 Another name or place: Play.cmd pack=<file>.zip
-Voices with the Russian text: Play.cmd voices=ja (the undub's discs in Games) or voices=en (the American discs in Games).
+Voices with the Russian text: Play.cmd voices=ja (the undub's discs in Games, the common "UNDUB 2.0" too; the movies
+keep the Russian picture and subtitles over the Japanese sound; no undub found: a line says so) or voices=en (the American
+discs in Games).
 Without the pack the game runs with the original PlayStation graphics.
 
 1. Put a disc image of the game into the Games folder (next to this file).

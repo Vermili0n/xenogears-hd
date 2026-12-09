@@ -22,6 +22,11 @@ The game takes the whole frames and the ground from the pack zip where XENO_WHOL
 XENO_WORLD_GROUND are not set (FSession::SetPack, FImpl::TakePackParts); set, they rule as before.
 
 Writes <out>.partial and renames it at the end; prints the size of each part. The sources are only read.
+
+Since 09.12.2026 pack/XenogearsHD_pack.zip in the dev tree IS the last one zip (the 1.8 pack beside it and
+frames_pack/XenogearsHD_frames.zip were removed to free the disk): as --pack only its pack/ pictures are taken (the entries
+under "xhd_" are left out and written anew from --frames and the ground folders), --out must be another file, and the
+frames archive is built first by tools/pack_frames.py.
 """
 import argparse
 import collections
@@ -118,7 +123,11 @@ def main():
     ap.add_argument('--workers', type=int, default=2)
     a = ap.parse_args()
     partial = a.out + '.partial'
-    need = sum(os.path.getsize(p) for p in (a.pack, a.frames)) + sum(
+    if os.path.abspath(a.out) == os.path.abspath(a.pack):
+        sys.exit('--out is the --pack zip itself: give another file')
+    if not os.path.exists(a.frames):
+        sys.exit(f'{a.frames} is not there: build it with tools/pack_frames.py first')
+    need =sum(os.path.getsize(p) for p in (a.pack, a.frames)) + sum(
         os.path.getsize(os.path.join(r, n)) for top in (a.battle, a.field, a.world) for r, _, ns in os.walk(top) for n in ns if not n.endswith('.png'))
     free = shutil.disk_usage(os.path.dirname(os.path.abspath(a.out))).free
     print(f'needs at most {need / 2**30:.2f} GiB, {free / 2**30:.1f} GiB free', flush=True)
@@ -130,7 +139,8 @@ def main():
         # The pack's pictures, as they are (stored entries: their bytes copied).
         with zipfile.ZipFile(a.pack) as pack:
             for info in pack.infolist():
-                if info.is_dir():
+                # A one zip as the source: its own whole frames and ground are not copied, they are written anew below.
+                if info.is_dir() or info.filename.startswith('xhd_'):
                     continue
                 stored(out, info.filename, pack.read(info), info.date_time)
                 sizes['pack'] += info.file_size

@@ -256,6 +256,13 @@ var pack_missing := false
 ## The pack in use gives no whole frames and no ground (1.8's unpacked folder or zip, or the one zip unpacked) and no
 ## XENO_* variable gives them: a line says so once, as the game starts (_read_pack).
 var pack_old := false
+## voices=ja with the translation, and no Japanese voice disc found (core.voice_discs_held 0): the voices stay English,
+## and a line says where the undub's discs go, once, as the game starts.
+var voices_missing := false
+## voices=ja with a voice disc held: the movie splice's outcome (core.voice_splice_report: how many movies play the
+## translation's pictures over the undub's sound, which not and why) goes into the log once known, looked for each second.
+var splice_report_due := false
+var splice_report_at := 0
 ## The movies' replacements (_follow_movie): movies=<folder>, in it <disc>/<NN>.ogv as the bridge names the movie
 ## (info.movie_source, e.g. usa.disc1; info.movie_number, the movie's number in its disc's movie group, two digits) and
 ## beside it <NN>.txt, the video's time for the movie's frames ("offset=<s>", "rate=<x>": video time = offset + rate x
@@ -539,6 +546,7 @@ const UI_EN := {
 	# The notes.
 	"HD-текстур нет (папка pack): игра идёт с оригинальной графикой PlayStation": "No HD textures (the pack folder): the game runs with the original PlayStation graphics",
 	"Этот HD-пак старый или распакованный: персонажи остаются кусками, на земле видны швы. Положите новый XenogearsHD_pack.zip рядом с Play.cmd и не распаковывайте его": "This HD pack is the old one or unpacked: characters stay in pieces and the ground has seams. Put the new XenogearsHD_pack.zip next to Play.cmd and do not unpack it",
+	"Японская озвучка: в папке Games нет дисков undub, голоса остаются английскими. Положите диски undub (BIN+CUE или CHD) рядом с русскими": "Japanese voices: no undub disc found in Games, the voices stay English. Put the undub's discs (BIN+CUE or CHD) next to the Russian ones",
 	"Диск %d найден — нажмите «подтвердить» (X), и игра пойдёт дальше": "Disc %d found: press Confirm (X) and the game goes on",
 	"русского перевода": "of the Russian translation",
 	"Нужен диск %d %s: положите его образ (BIN+CUE или CHD, имя любое) в папку\n%s — игра найдёт его сама": "Disc %d %s is needed: put its image (BIN+CUE or CHD, any name) into the folder\n%s and the game will find it by itself",
@@ -667,6 +675,11 @@ func _ready() -> void:
 		core.set_voices(String(args["voices"]))
 	var error := core.open(games, translation)
 	print("xeno: language ", core.language())
+	if args.has("voices") and core.has_method("voice_discs_held") and error.is_empty() and not translation.is_empty():
+		var held: int = core.voice_discs_held()
+		print("xeno: voices=%s: voice discs found %d" % [args["voices"], held])
+		voices_missing = held == 0 and String(args["voices"]) == "ja"
+		splice_report_due = held > 0 and String(args["voices"]) == "ja" and core.has_method("voice_splice_report")
 	_choose_ui(args, core.language())
 	disc_played = translation if not translation.is_empty() else "USA disc 1 in " + games
 	hd = args.get("hd", "1") == "1"
@@ -1061,6 +1074,14 @@ func _process(delta: float) -> void:
 		gpu_ms_frames += 1
 	if note != null and note.visible and Time.get_ticks_msec() >= note_until:
 		note.visible = false
+	if splice_report_due and Time.get_ticks_msec() >= splice_report_at:
+		# The movie splice looks at the voice disc's movies on a worker: its outcome into the log once it is known.
+		splice_report_at = Time.get_ticks_msec() + 1000
+		var report: String = core.voice_splice_report()
+		if not report.is_empty():
+			splice_report_due = false
+			for line in report.split("\n"):
+				print("xeno: ", line)
 	if warm_frames > 0:
 		# The shaders are being compiled (_warm_up): the game has not started yet.
 		warm_frames -= 1
@@ -1090,12 +1111,21 @@ func _process(delta: float) -> void:
 		live_started = now
 		if want_sound:
 			_start_sound()
+		# The start's notes, one under another (a single note line): the pack's, the voices'.
+		var start_notes: Array[String] = []
+		var start_ms := 0
 		if pack_missing:
-			_show_note(_t("HD-текстур нет (папка pack): игра идёт с оригинальной графикой PlayStation"))
-			note_until = Time.get_ticks_msec() + 10000
+			start_notes.append(_t("HD-текстур нет (папка pack): игра идёт с оригинальной графикой PlayStation"))
+			start_ms = 10000
 		elif pack_old:
-			_show_note(_t("Этот HD-пак старый или распакованный: персонажи остаются кусками, на земле видны швы. Положите новый XenogearsHD_pack.zip рядом с Play.cmd и не распаковывайте его"))
-			note_until = Time.get_ticks_msec() + 12000
+			start_notes.append(_t("Этот HD-пак старый или распакованный: персонажи остаются кусками, на земле видны швы. Положите новый XenogearsHD_pack.zip рядом с Play.cmd и не распаковывайте его"))
+			start_ms = 12000
+		if voices_missing:
+			start_notes.append(_t("Японская озвучка: в папке Games нет дисков undub, голоса остаются английскими. Положите диски undub (BIN+CUE или CHD) рядом с русскими"))
+			start_ms = maxi(start_ms, 12000)
+		if not start_notes.is_empty():
+			_show_note("\n".join(start_notes))
+			note_until = Time.get_ticks_msec() + start_ms
 	elif last_process > 0:
 		longest_gap = maxi(longest_gap, now - last_process)
 		# A wait longer than the sound's lead: the device ran out of sound (and the game's clock dropped the time).

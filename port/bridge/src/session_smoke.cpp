@@ -12,7 +12,8 @@
 // found beside it or in the Games folder). With a voice disc held, a second session runs beside it without the variable, the
 // same buttons and XENO_MOVIE asks: at the frames both show of movie 13 (the Russian's has its subtitles burnt into the
 // picture, the USA's none) some picture must differ; a "voices check" line says so at the end (e.g. XENO_VOICES=en, the
-// Russian translation, map -1 and 2500 frames).
+// Russian translation, map -1 and 2500 frames). XENO_VOICES=ja with every movie spliced (FSession::VoiceSpliceReport, the
+// translation's pictures over the undub's sound): the pictures must be the plain session's, with no subtitle line.
 
 #include "xeno_session.h"
 
@@ -142,6 +143,8 @@ namespace
 		/** The opening's movie whose Russian pictures carry their subtitles burnt in, the USA's none. */
 		static constexpr int Movie = 13;
 		int Pictures = 0, OtherMovies = 0, Compared = 0, Differs = 0;
+		/** Movie 13's pictures of the session with the voices shown with a subtitle line (FFrameInfo::MovieSubtitle). */
+		int Lines = 0;
 		int LastPicture = 0;
 
 		/** After a frame of both sessions: a new movie picture of the session with the voices, compared where both show the same frame of movie 13. */
@@ -155,6 +158,7 @@ namespace
 			LastPicture = Now.MoviePicture;
 			++Pictures;
 			const Xeno::FFrameInfo Beside = Plain.Info();
+			Lines += Now.MovieNumber == Movie && Now.MovieSubtitle != 0 ? 1 : 0;
 			if (Now.MovieNumber != Movie)
 			{
 				++OtherMovies;
@@ -522,11 +526,19 @@ int main(int Argc, char** Argv)
 	{
 		const FVoicesCheck& C = VoicesCheck;
 		const int Held = Session.VoiceDiscsHeld();
-		const bool bPassed = Held > 0 && VoicePlain && C.Compared > 0 && C.Differs > 0;
-		std::printf("voices check: %s: voice discs held %d; movie %d pictures at the same frame in both sessions %d, unlike the plain session's %d "
-					"(movie pictures seen %d, of other movies %d)\n",
+		// The Japanese voices through the movie splice (FSession::VoiceSpliceReport): movie 13's pictures the plain session's
+		// (the translation's) and no subtitle line over them; otherwise (the USA's voices) its pictures unlike the plain's.
+		const std::string Splice = Session.VoiceSpliceReport(true);
+		const bool bSpliced = Splice.find(" movies spliced") != std::string::npos && Splice.find("not spliced (the voice disc's pictures): none") != std::string::npos;
+		const bool bPassed = Held > 0 && VoicePlain && C.Compared > 0 && (bSpliced ? C.Differs == 0 && C.Lines == 0 : C.Differs > 0);
+		if (!Splice.empty())
+		{
+			std::printf("voices check: %s\n", Splice.c_str());
+		}
+		std::printf("voices check: %s: voice discs held %d; movie %d pictures at the same frame in both sessions %d, unlike the plain session's %d, "
+					"with a subtitle line %d (movie pictures seen %d, of other movies %d)\n",
 			Held == 0 ? "no voice disc held, nothing compared" : bPassed ? "passed" : "FAILED", Held, FVoicesCheck::Movie, C.Compared, C.Differs,
-			C.Pictures, C.OtherMovies);
+			C.Lines, C.Pictures, C.OtherMovies);
 	}
 	if (BuildCount > 0)
 	{

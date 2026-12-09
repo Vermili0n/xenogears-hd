@@ -8,20 +8,31 @@
 //                                    one of the batch's lines: firstrun, firstrun_failed <log>, nopack, starting,
 //                                    failed <exit code> <log>; game= is what check said (exit code 0: ru)
 //   xeno_check image <file>          (for checks) how one image is taken, its boot program's code hash
+//   xeno_check voices <disc> <other> [sectors]   (for checks) two discs' movie sound and battle voices side by side
+//   xeno_check splice <voice> <played>           (for checks) the voice disc with the played disc's movie pictures
+//                                    (Xeno::FMovieSplice): each movie read through the core's FMovieStream from it, from
+//                                    the played disc and from the voice disc, its pictures and sound compared
 // Arguments it does not know (the game's own, which the batch passes on with %*) are left alone.
 #include "xeno_discs.h"
 #include "xeno_translation.h"
 
 #include "Media/CdImage.h"
+#include "Media/GameFileIndex.h"
+#include "Media/GameMovies.h"
 #include "Media/Iso9660.h"
+#include "Media/MovieStream.h"
+#include "Media/PsxExecutable.h"
 
 #define NOMINMAX
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -343,6 +354,161 @@ namespace
 		SayLine(Text(File) + ": " + Kinds[static_cast<int>(Found.Kind)] + (Found.Note.empty() ? "" : " (" + Found.Note + ")") + "; boot code " + Code);
 		return 0;
 	}
+
+	/** A movie as FMovieStream reads it: each picture's compressed bytes hashed (FNV-1a), its frame number, and all its sound. */
+	struct FReadMovie
+	{
+		std::vector<uint64_t> Pictures;
+		std::vector<uint32_t> Frames;
+		std::vector<int16_t> Sound;
+		std::string Error;
+	};
+
+	FReadMovie ReadMovie(const Weltall::FCdImage& Image, const Weltall::FMovieLocation& Location)
+	{
+		FReadMovie Read;
+		Weltall::FMovieStream Stream(Image, Location.FirstLba, Location.SectorCount);
+		while (true)
+		{
+			auto Frame = Stream.NextFrame(Read.Sound);
+			if (!Frame)
+			{
+				Read.Error = Frame.Error().Message;
+				break;
+			}
+			if (!*Frame)
+			{
+				break;
+			}
+			uint64_t Hash = 1469598103934665603ull;
+			for (const uint8_t Byte : (*Frame)->Bitstream)
+			{
+				Hash = (Hash ^ Byte) * 1099511628211ull;
+			}
+			Read.Pictures.push_back(Hash);
+			Read.Frames.push_back((*Frame)->FrameNumber);
+		}
+		return Read;
+	}
+
+	/** An image's own movie group: the image opened and its file index read; false where it cannot be. */
+	bool OpenMovies(const Weltall::FCdImage& Image, std::optional<Weltall::FGameFileIndex>& Index)
+	{
+		auto Disc = Weltall::FIso9660::Open(Image);
+		auto Program = Disc ? Weltall::ReadBootExecutable(*Disc) : Weltall::TResult<Weltall::FPsxExecutable>(Weltall::MakeError("no file system"));
+		auto Read = Program ? Weltall::FGameFileIndex::Read(*Program) : Weltall::TResult<Weltall::FGameFileIndex>(Program.Error());
+		if (!Read)
+		{
+			return false;
+		}
+		Index = std::move(*Read);
+		return true;
+	}
+
+	/**
+	 * splice <voice> <played>: the voice disc with the played disc's movie pictures (Xeno::FMovieSplice), each movie read
+	 * through the core's FMovieStream from it, from the played disc and from the voice disc: per movie its pictures (how
+	 * many, how many the played disc's byte for byte, how many the voice disc's) and its sound (the voice disc's sample
+	 * for sample, or where it first differs), and any error of the stream.
+	 */
+	int DescribeSplice(const std::filesystem::path& Voice, const std::filesystem::path& Played)
+	{
+		std::string Error;
+		const std::shared_ptr<Xeno::FMovieSplice> Splice = Xeno::FMovieSplice::Make(Voice, Played, Error);
+		if (!Splice)
+		{
+			SayLine("no splice: " + Error);
+			return 1;
+		}
+		std::vector<Xeno::FSplicedMovie> Movies;
+		Splice->Results(Movies, true);
+		SayLine(Xeno::FMovieSplice::Summary(Movies));
+		const Weltall::FCdImage Spliced(Splice, Weltall::CdSector::RawSize, 0);
+		auto VoiceImage = Weltall::FCdImage::Open(Voice);
+		auto PlayedImage = Weltall::FCdImage::Open(Played);
+		std::optional<Weltall::FGameFileIndex> SplicedIndex, VoiceIndex, PlayedIndex;
+		if (!VoiceImage || !PlayedImage || !OpenMovies(Spliced, SplicedIndex) || !OpenMovies(*VoiceImage, VoiceIndex) || !OpenMovies(*PlayedImage, PlayedIndex))
+		{
+			SayLine("the images cannot be read");
+			return 1;
+		}
+		SayLine("movie | splice of sectors | pictures spliced/played/voice | the played's | the voice's | neither | sound samples spliced/voice | sound | errors");
+		bool bAllRight = true;
+		for (int32_t Number = 0; const auto Location = Weltall::FindMovie(*SplicedIndex, Number); ++Number)
+		{
+			const auto PlayedLocation = Weltall::FindMovie(*PlayedIndex, Number);
+			const auto VoiceLocation = Weltall::FindMovie(*VoiceIndex, Number);
+			const FReadMovie A = ReadMovie(Spliced, *Location);
+			const FReadMovie P = PlayedLocation ? ReadMovie(*PlayedImage, *PlayedLocation) : FReadMovie{};
+			const FReadMovie V = VoiceLocation ? ReadMovie(*VoiceImage, *VoiceLocation) : FReadMovie{};
+			int AsPlayed = 0, AsVoice = 0, Neither = 0;
+			for (std::size_t Picture = 0; Picture < A.Pictures.size(); ++Picture)
+			{
+				const bool bPlayed = Picture < P.Pictures.size() && P.Pictures[Picture] == A.Pictures[Picture] && P.Frames[Picture] == A.Frames[Picture];
+				const bool bVoice = Picture < V.Pictures.size() && V.Pictures[Picture] == A.Pictures[Picture] && V.Frames[Picture] == A.Frames[Picture];
+				AsPlayed += bPlayed ? 1 : 0;
+				AsVoice += bVoice ? 1 : 0;
+				Neither += !bPlayed && !bVoice ? 1 : 0;
+			}
+			// The sound: the voice disc's sample for sample, or the voice disc's up to a point and the played disc's at the end
+			// (a movie whose last sectors are the played disc's whole): where it leaves the voice disc's, how much of its end
+			// is the played disc's sample for sample (counted from the end), and how loud the two discs' ends are there.
+			std::string Sound = "the voice disc's";
+			bool bSoundRight = A.Sound == V.Sound;
+			if (!bSoundRight)
+			{
+				std::size_t First = 0;
+				while (First < A.Sound.size() && First < V.Sound.size() && A.Sound[First] == V.Sound[First])
+				{
+					++First;
+				}
+				std::size_t FromEnd = 0;
+				while (FromEnd < A.Sound.size() && FromEnd < P.Sound.size() && A.Sound[A.Sound.size() - 1 - FromEnd] == P.Sound[P.Sound.size() - 1 - FromEnd])
+				{
+					++FromEnd;
+				}
+				const auto Level = [](const std::vector<int16_t>& Samples, std::size_t From) {
+					double Sum = 0.0;
+					for (std::size_t At = std::min(From, Samples.size()); At < Samples.size(); ++At)
+					{
+						Sum += static_cast<double>(Samples[At]) * Samples[At];
+					}
+					const std::size_t Count = Samples.size() - std::min(From, Samples.size());
+					return Count == 0 || Sum == 0.0 ? -999.0 : 10.0 * std::log10(Sum / static_cast<double>(Count) / (32768.0 * 32768.0));
+				};
+				const std::size_t Tail = A.Sound.size() - First;
+				char Text[256];
+				std::snprintf(Text, sizeof(Text), "the voice disc's to %.2f s, then %.2f s the played disc's (its last %.2f s sample for sample); the end's level: voice %.1f dBFS, played %.1f dBFS",
+					First / 2 / 44100.0, Tail / 2 / 44100.0, FromEnd / 2 / 44100.0, Level(V.Sound, First), Level(P.Sound, P.Sound.size() - std::min(P.Sound.size(), Tail)));
+				Sound = Text;
+				bSoundRight = false;
+			}
+			const Xeno::FSplicedMovie& Outcome = Movies[static_cast<std::size_t>(Number)];
+			const bool bRight = A.Error.empty() && Neither == 0 && A.Pictures.size() == P.Pictures.size() && ((AsPlayed == static_cast<int>(P.Pictures.size())) == Outcome.bSpliced) && bSoundRight;
+			bAllRight = bAllRight && bRight;
+			SayLine(std::to_string(Number) + " | " + (Outcome.bSpliced ? "spliced, unlike " + std::to_string(Outcome.Unlike) : std::string("not spliced")) + " of " + std::to_string(Outcome.Sectors) + " | " + std::to_string(A.Pictures.size()) + "/" +
+				std::to_string(P.Pictures.size()) + "/" + std::to_string(V.Pictures.size()) + " | " + std::to_string(AsPlayed) + " | " + std::to_string(AsVoice) + " | " +
+				std::to_string(Neither) + " | " + std::to_string(A.Sound.size() / 2) + "/" + std::to_string(V.Sound.size() / 2) + " | " + Sound + " | " +
+				(A.Error.empty() ? std::string("none") : A.Error) + (Outcome.Why.empty() ? std::string() : " | " + Outcome.Why));
+		}
+		SayLine(bAllRight ? "splice check: passed" : "splice check: FAILED");
+		return bAllRight ? 0 : 1;
+	}
+
+	/** voices <disc> <other> [audio sectors each movie]: the two discs' voices side by side (Xeno::CompareVoices). */
+	int DescribeVoices(const std::filesystem::path& Disc, const std::filesystem::path& Other, int MovieSoundsEach)
+	{
+		std::vector<std::string> Details;
+		const Xeno::FVoiceComparison Compared = Xeno::CompareVoices(Disc, Other, MovieSoundsEach, &Details);
+		for (const std::string& Line : Details)
+		{
+			SayLine("  " + Line);
+		}
+		SayLine("movies' sound: audio sectors " + std::to_string(Compared.MovieSounds) + ", differing " + std::to_string(Compared.MovieSoundsDiffering) +
+			"; battle voices: banks " + std::to_string(Compared.BattleVoices) + ", differing " + std::to_string(Compared.BattleVoicesDiffering) +
+			(Compared.Error.empty() ? std::string() : "; " + Compared.Error));
+		return Compared.Error.empty() ? 0 : 1;
+	}
 }
 
 int wmain(int Count, wchar_t** Arguments)
@@ -359,6 +525,14 @@ int wmain(int Count, wchar_t** Arguments)
 	{
 		return DescribeImage(PathArgument(Arguments[2]));
 	}
-	SayLine("xeno_check check <root> [ui=ru|en] | say <line> [args] [game=ru|en] [ui=ru|en] | image <file>");
+	if (Count >= 4 && std::wstring_view(Arguments[1]) == L"splice")
+	{
+		return DescribeSplice(PathArgument(Arguments[2]), PathArgument(Arguments[3]));
+	}
+	if (Count >= 4 && std::wstring_view(Arguments[1]) == L"voices")
+	{
+		return DescribeVoices(PathArgument(Arguments[2]), PathArgument(Arguments[3]), Count >= 5 ? _wtoi(Arguments[4]) : 0);
+	}
+	SayLine("xeno_check check <root> [ui=ru|en] | say <line> [args] [game=ru|en] [ui=ru|en] | image <file> | voices <disc> <other> [sectors] | splice <voice> <played>");
 	return Misused;
 }

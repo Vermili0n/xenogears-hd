@@ -27,6 +27,10 @@ namespace godot
 		String open(const String& games_folder, const String& translation_image = String());
 		/** Before open: "ja" or "en", a translation's movies and battles with the undub's or the USA's voices; empty: its own (FSession::SetVoices). */
 		void set_voices(const String& choice);
+		/** After open: the voice discs set_voices found and the session holds (0 to 2; FSession::VoiceDiscsHeld). */
+		int voice_discs_held() const;
+		/** The movie splice's outcome for the log, empty while it is still looking (FSession::VoiceSpliceReport). */
+		String voice_splice_report() const;
 		/** "en", or the translation's language ("ru"). */
 		String language() const;
 		/**

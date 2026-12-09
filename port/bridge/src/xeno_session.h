@@ -509,6 +509,12 @@ namespace Xeno
 		void SetVoices(const std::string& Choice);
 		/** The voice discs Open found and holds (0 to 2). */
 		int VoiceDiscsHeld() const;
+		/**
+		 * For the log: for each Japanese voice disc held, a line of what the movie splice made of its movies (FMovieSplice:
+		 * how many spliced, which not and why) or why it is read as it is. Empty while its movies are still being looked at
+		 * (Wait: until they are), and where no Japanese voice disc is held.
+		 */
+		std::string VoiceSpliceReport(bool bWait) const;
 		/** The text the game plays: "en" (USA disc 1) or the translation's ("ru"); empty before Open. */
 		const std::string& Language() const;
 		/** A message window open in the field, as the core holds it. */

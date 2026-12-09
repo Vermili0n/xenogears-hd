@@ -52,12 +52,19 @@ Put an image of your own disc 1 into the `Games` folder (BIN + CUE or CHD). Disc
 
 You need Windows 10 or 11 and a video card with Vulkan or DirectX 12. Nothing has to be installed. The keys are below; the rest is in `README.txt` inside the build. Building from source: [docs/BUILD.md](docs/BUILD.md).
 
+## New in 1.9.1
+
+- **Japanese voices from the common undub.** `Play.cmd voices=ja` now finds the most common undub ("UNDUB 2.0") by what is on the disc: a disc of the American program whose battle voices are not the English ones. Before, it was skipped and the voices stayed English without a word (reported by [SumikaKagami](https://github.com/SumikaKagami) in [issue #6](https://github.com/Vermili0n/xenogears-hd/issues/6)).
+- **The movies keep the Russian text.** With `voices=ja` every movie plays the Russian disc's picture, with its subtitles burned in, over the undub's Japanese sound.
+- **A line when no undub is found.** If `voices=ja` finds no Japanese voice disc in `Games`, a line over the game says so.
+- The HD pack is the same as 1.9's: no new download.
+
 ## New in 1.9
 
 - **Whole frames.** The characters, crowds, monsters and gears are drawn from frames redrawn whole, instead of pieces cut along the game's grid: no seams inside a sprite. 45,176 of the 47,889 sprite frames the game has have such a picture.
 - **The ground without seams.** The floors and walls of the field maps and battle stages, and the land of the world map, are drawn from pictures sewn of the pack's tiles, so the borders between tiles are gone. Hand-made borders (a door, a well's lid) stay sharp.
 - **One archive.** The pack, the whole frames and the ground are one zip that the game reads in place (see step 2).
-- **Japanese or English voices with the Russian text.** `Play.cmd voices=ja` takes the movies' and battles' voices from the undub's discs (put them into `Games`), `voices=en` from the American discs. The undub's discs are recognised (a patch by thousandwheels-coder); we have not tested them on real undub discs.
+- **Japanese or English voices with the Russian text.** `Play.cmd voices=ja` takes the movies' and battles' voices from the undub's discs (put them into `Games` next to the Russian ones), `voices=en` from the American discs. Since 1.9.1 the common "UNDUB 2.0" is found by its content, the undub Weltall knows by name as before (a patch by thousandwheels-coder; we have tested UNDUB 2.0, not that one). The movies keep the Russian picture with its subtitles over the Japanese sound. If no undub is found, the game says so.
 - **Movie subtitles as their own layer**, drawn over the HD video as well as over the game's own movie picture.
 
 ## Android

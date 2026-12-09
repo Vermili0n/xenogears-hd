@@ -306,6 +306,16 @@ namespace godot
 		Session.SetVoices(choice.utf8().get_data());
 	}
 
+	int XenoCore::voice_discs_held() const
+	{
+		return Session.VoiceDiscsHeld();
+	}
+
+	String XenoCore::voice_splice_report() const
+	{
+		return String::utf8(Session.VoiceSpliceReport(false).c_str());
+	}
+
 	String XenoCore::language() const
 	{
 		return ToGodot(Session.Language());
@@ -1149,6 +1159,8 @@ namespace godot
 		ClassDB::bind_method(D_METHOD("take_built", "job"), &XenoCore::take_built);
 		ClassDB::bind_method(D_METHOD("open", "games_folder", "translation_image"), &XenoCore::open, DEFVAL(String()));
 		ClassDB::bind_method(D_METHOD("set_voices", "choice"), &XenoCore::set_voices);
+		ClassDB::bind_method(D_METHOD("voice_discs_held"), &XenoCore::voice_discs_held);
+		ClassDB::bind_method(D_METHOD("voice_splice_report"), &XenoCore::voice_splice_report);
 		ClassDB::bind_method(D_METHOD("language"), &XenoCore::language);
 		ClassDB::bind_method(D_METHOD("survey_discs", "folder"), &XenoCore::survey_discs);
 		ClassDB::bind_method(D_METHOD("open_messages"), &XenoCore::open_messages);
