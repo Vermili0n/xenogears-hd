@@ -146,6 +146,8 @@ third-party list). Environment:
 - `XENO_PACK=<pack folder>` (default `port/pack`) - copied with `robocopy /MIR`;
 - `XENO_OPENING_VIDEO=<mp4>` and `FFMPEG=<ffmpeg.exe>` - only if you have an HD video of the opening; without it
   (and without `out/movies/usa.disc1/13.ogv`) the `movies` folder is left out and the game shows its own movie;
+- `data/frames_fix.zip` (whole frames laid over the pack's: `tools/frames_fix.py` builds it) is copied into the folder's
+  `data/` too; the game reads it after the pack when the pack gave whole frames.
 - `data/sprite_alias_table.csv` is copied into the folder's `data/`; `out/alias/sprite_alias_index.bin` is copied
   too if you built it (it is not needed).
 

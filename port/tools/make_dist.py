@@ -100,6 +100,9 @@ def main() -> None:
     # The table of pictures found by content (hashes only, in git) always; the index (the game's texels, built locally by
     # tools\sprite_alias_index.py) only where it was built: without it the table alone answers.
     copy(ROOT / "data" / "sprite_alias_table.csv", out / "data" / "sprite_alias_table.csv")
+    # The whole frames laid over the pack's (tools/frames_fix.py; main.gd reads data/frames_fix.zip after the pack).
+    if (ROOT / "data" / "frames_fix.zip").exists():
+        copy(ROOT / "data" / "frames_fix.zip", out / "data" / "frames_fix.zip")
     index = ROOT / "out" / "alias" / "sprite_alias_index.bin"
     if index.exists():
         copy(index, out / "data" / "sprite_alias_index.bin")

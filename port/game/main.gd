@@ -239,6 +239,9 @@ var hd_sync := true
 ## each lookup by content written as a line of the table (SetAliasRecord; off unless given).
 const ALIAS_INDEX := "out/alias/sprite_alias_index.bin"
 const ALIAS_TABLE := "data/sprite_alias_table.csv"
+## Whole frames laid over the pack's (tools/frames_fix.py, 10.12.2026: Elly's forest copy with her hair whole), read
+## after the pack when the bridge has set_frames_fix.
+const FRAMES_FIX := "data/frames_fix.zip"
 var alias_on := true
 var alias_index := ""
 var alias_table := ""
@@ -389,6 +392,8 @@ var page_loads := -1
 ## Each one's scene count (page_loads) when last drawn; one not drawn for SCENE_PICTURES_KEPT scenes is dropped at a new
 ## scene, and the bridge asks for it again when it is needed (forget_texture).
 const SCENE_PICTURES_KEPT := 2
+## scene_kept=<n> (checks): SCENE_PICTURES_KEPT for this run (0: what the scene before drew and this one not yet is dropped).
+var scene_pictures_kept := SCENE_PICTURES_KEPT
 var scene_picture_roots: Array[String] = []
 var scene_pictures := {}
 ## The world map's ground charts (XENO_WORLD_GROUND, 08.12.2026): the world map is one scene however far one flies, so
@@ -499,6 +504,13 @@ var quit_after := 0.0
 var live_actions: Array = []
 ## at=<s>:hold=<buttons> (for checks): buttons held in live play as if pressed.
 var live_hold := 0
+## The battle review (battle_review.cmd, 10.12.2026; the bridge's XENO_STAGE_TOUR with XENO_TOUR_MANUAL): every battle
+## of the tour's records in turn, Space the next one; review_intro=<file> (steps as script= reads them) played as held
+## buttons until the first battle begins, Cross tapped while the bridge says the results are on (info.tour_skip).
+var review := false
+var review_intro: Array = []
+var review_record := -2
+var review_taps := 0
 var live_started := 0
 var live_frames := 0
 ## at=<s>:snap (live play, for checks): where the window's shots go (shot_dir=, by default out/shots/live).
@@ -704,6 +716,14 @@ func _ready() -> void:
 	alias_on = args.get("alias", "1") != "0"
 	alias_index = _from_root(args.get("alias_index", ALIAS_INDEX))
 	alias_table = _from_root(args.get("alias_table", ALIAS_TABLE))
+	scene_pictures_kept = int(args.get("scene_kept", SCENE_PICTURES_KEPT))
+	review = not OS.get_environment("XENO_TOUR_MANUAL").is_empty() and not OS.get_environment("XENO_STAGE_TOUR").is_empty()
+	if review and args.has("review_intro"):
+		var intro_text := FileAccess.get_file_as_string(_from_root(args["review_intro"])).strip_edges().replace("\r", "").replace("\n", ",")
+		for step in intro_text.split(",", false):
+			if not step.begins_with("@"):
+				var part := step.split(":")
+				review_intro.append([int(part[0]), _buttons_of(part[1] if part.size() > 1 else "none")])
 	alias_record = _from_root(args["alias_record"]) if args.has("alias_record") else ""
 	movies_folder = _from_root(args.get("movies", MOVIES))
 	if error.is_empty() and hd:
@@ -1142,6 +1162,9 @@ func _process(delta: float) -> void:
 			_toggle_cheat_panel()
 		elif action == "report":
 			_frame_report()
+		elif action == "review_next":
+			# Space in the battle review (for checks).
+			print("xeno: review next: '%s'" % core.cheat("tour_next"))
 		elif action == "dark":
 			# F7 pressed (for checks: the level kept for the next start).
 			_next_dark()
@@ -1191,7 +1214,7 @@ func _process(delta: float) -> void:
 	var stepped := false
 	while is_processing() and vblanks_due >= core.vblanks_per_frame():
 		vblanks_due -= core.vblanks_per_frame()
-		_step(_held())
+		_step(_review_buttons(_held()) if review else _held())
 		live_frames += 1
 		stepped = true
 		# As Weltall's game screen: the extra frames of a fast-forward never spill into another program or a stretch
@@ -1815,8 +1838,43 @@ func _finish_loading() -> void:
 	loading.clear()
 
 
+## The battle review's buttons for this frame (review): the intro's first, then the player's, with Cross tapped (a frame
+## in six) while the bridge takes the results on to the next battle (info.tour_skip: a battle's win asked for).
+func _review_buttons(held: int) -> int:
+	var info := core.info()
+	if not review_intro.is_empty():
+		# The intro (a walk on the world map until an encounter) stops as the first battle begins.
+		if info.get("battle", false):
+			review_intro.clear()
+			return held
+		var buttons: int = review_intro[0][1]
+		review_intro[0][0] -= 1
+		if review_intro[0][0] <= 0:
+			review_intro.pop_front()
+		return held | buttons
+	if info.get("tour_skip", false):
+		review_taps += 1
+		if review_taps % 6 == 0:
+			held |= 1 << PAD.cross
+	return held
+
+
+## The battle review's line as each battle of a record begins: which, of how many, where from, the keys.
+func _review_note(info: Dictionary) -> void:
+	var record: int = info.get("tour_record", -1)
+	if record == review_record:
+		return
+	review_record = record
+	if record < 0:
+		_show_note(_t("Просмотр боёв: первый бой ведёт сохранение, дальше по пробелу"))
+		return
+	_show_note(_t("Бой %d из %d (%s). Пробел — следующий, F6 — отчёт") % [record + 1, int(info.get("tour_records", 0)), String(info.get("tour_where", ""))])
+
+
 func _refresh() -> void:
 	var info := core.info()
+	if review:
+		_review_note(info)
 	var place := "%d/%d/%d" % [info.get("program", -1), info.get("map", -1), info.get("screen", -1)]
 	if place != last_place:
 		# Where the game is (program, map, screen) whenever it changes, with the game frame and the live run's time.
@@ -1845,14 +1903,19 @@ func _refresh() -> void:
 			if String(key).begins_with("page:"):
 				textures.erase(key)
 		var dropped := {}
+		# What this frame draws is kept (10.12.2026): the world was built above with the bridge's pictures ready, so a
+		# picture last drawn scenes ago and drawn again now (Fei standing, map 49) was dropped under it, and its material
+		# made without a texture stayed a grey box.
+		for surface in surfaces:
+			_touch_scene_picture(String(surface[1]))
 		for key in scene_pictures.keys():
-			if page_loads - int(scene_pictures[key]) > SCENE_PICTURES_KEPT:
+			if page_loads - int(scene_pictures[key]) > scene_pictures_kept:
 				dropped[key] = true
 				scene_pictures.erase(key)
 				textures.erase(key)
 				core.forget_texture(key)
 		if not dropped.is_empty():
-			print("xeno: %d scene pictures dropped (not drawn for %d scenes), %d kept" % [dropped.size(), SCENE_PICTURES_KEPT, scene_pictures.size()])
+			print("xeno: %d scene pictures dropped (not drawn for %d scenes), %d kept" % [dropped.size(), scene_pictures_kept, scene_pictures.size()])
 		for key in materials.keys():
 			if String(key).contains("page:") or dropped.has(String(key).get_slice("|", 2)):
 				materials.erase(key)
@@ -2148,6 +2211,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if cheat_open and key != KEY_F11:
 		# While the panel is open the game stands: F4, F5, F9 wait for it to close.
+		return
+	if review and key == KEY_SPACE:
+		# The battle review: this battle won, the next record's one follows (the results taken on by Cross taps).
+		var next: String = core.cheat("tour_next")
+		_show_note(_t("Следующий бой…") if next.is_empty() else _t("Пробел: ") + next)
 		return
 	match key:
 		KEY_F4:
@@ -2548,6 +2616,22 @@ func _has_files(folder: String) -> bool:
 	return false
 
 
+## The release's frames fix (FRAMES_FIX) over the whole frames the bridge took from the pack zip; its pictures are
+## the scene's own as the pack's frames are.
+func _read_frames_fix() -> void:
+	if not core.has_method("set_frames_fix") or String(core.pack_part_roots()["frames"]).is_empty():
+		return
+	var path := _from_root(FRAMES_FIX)
+	if not FileAccess.file_exists(path):
+		return
+	var error: String = core.set_frames_fix(path)
+	if not error.is_empty():
+		push_warning("xeno: " + error)
+		return
+	scene_picture_roots.append(path)
+	print("xeno: whole frames fix read: ", path)
+
+
 func _read_pack() -> String:
 	var started := Time.get_ticks_msec()
 	var error := ""
@@ -2584,6 +2668,7 @@ func _read_pack() -> String:
 					world_ground_root = String(roots["world"])
 				if not (String(roots["frames"]) + String(roots["ground"]) + String(roots["world"])).is_empty():
 					print("xeno: from the pack zip: whole frames '%s', ground '%s', world map ground '%s'" % [roots["frames"], roots["ground"], roots["world"]])
+				_read_frames_fix()
 		else:
 			push_warning("xeno: pack zip unusable (" + error + "), trying the pack folder")
 	if not pack_read:
@@ -2897,6 +2982,7 @@ func _flat_material(blend: int, texture: String, run: int, vram_source: int, par
 	if materials.has(key):
 		return materials[key]
 	var source := "vram" if texture.is_empty() else "hd"
+	var keep := source == "vram" or _texture(texture) != null
 	var material := ShaderMaterial.new()
 	material.shader = _flat_shader(source, blend, part)
 	material.set_shader_parameter("vram", vram_textures[clampi(vram_source, 0, VRAM_SOURCES - 1)])
@@ -2906,7 +2992,8 @@ func _flat_material(blend: int, texture: String, run: int, vram_source: int, par
 		material.set_shader_parameter("alpha_any", texture.ends_with(".bc7") or texture.ends_with(".png") or texture.ends_with(".webp"))
 		material.set_shader_parameter("from_page", texture.begins_with("page:"))
 		_set_kinds(material, blend, texture)
-	materials[key] = material
+	if keep:
+		materials[key] = material
 	return material
 
 
@@ -3080,6 +3167,9 @@ func _material(layer: String, blend: int, texture: String, _run: int, vram_sourc
 	if materials.has(key):
 		return materials[key]
 	var source := "vram" if texture.is_empty() else "hd"
+	# A picture's material is kept only with its picture: made while the picture is missing (dropped, not loaded yet) it
+	# is made again next frame instead of staying without a texture (a grey box).
+	var keep := source == "vram" or _texture(texture) != null
 	var material := ShaderMaterial.new()
 	material.shader = _shader(layer, source, blend)
 	material.set_shader_parameter("vram", vram_textures[clampi(vram_source, 0, VRAM_SOURCES - 1)])
@@ -3096,7 +3186,8 @@ func _material(layer: String, blend: int, texture: String, _run: int, vram_sourc
 	if blend != 0:
 		# The scene's blending surfaces after its opaque ones, sorted among themselves (the 2D layer is the canvas's, after them all).
 		material.render_priority = -128
-	materials[key] = material
+	if keep:
+		materials[key] = material
 	return material
 
 

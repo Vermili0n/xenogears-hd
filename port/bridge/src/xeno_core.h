@@ -42,6 +42,7 @@ namespace godot
 		Array open_messages() const;
 		String set_pack(const String& folder);
 		Dictionary pack_part_roots() const;
+		String set_frames_fix(const String& path);
 		int pack_pictures() const;
 		void set_options(bool hd, bool original_shadows, bool soft_shadows, bool hd_sprites = true);
 		/** A "page:" surface's texture page with the pack's pictures laid in (RGBA8, PageScale * 256 square). */

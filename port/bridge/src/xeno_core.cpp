@@ -372,6 +372,11 @@ namespace godot
 		return ToGodot(Session.SetPack(folder.utf8().get_data()));
 	}
 
+	String XenoCore::set_frames_fix(const String& path)
+	{
+		return ToGodot(Session.SetFramesFix(path.utf8().get_data()));
+	}
+
 	Dictionary XenoCore::pack_part_roots() const
 	{
 		const std::array<std::string, 3> Roots = Session.PackPartRoots();
@@ -755,6 +760,11 @@ namespace godot
 		Out["unlit"] = Info.bUnlit;
 		Out["screen_size"] = Vector2i(Info.ScreenWidth, Info.ScreenHeight);
 		Out["battle_step"] = Info.BattleStep;
+		Out["tour_manual"] = Info.bTourManual;
+		Out["tour_skip"] = Info.bTourSkip;
+		Out["tour_record"] = Info.TourRecord;
+		Out["tour_records"] = Info.TourRecords;
+		Out["tour_where"] = String::utf8(Info.TourWhere.c_str());
 		Out["hud_primitives"] = Info.HudPrimitives;
 		Out["hud_hash"] = static_cast<int64_t>(Info.HudHash);
 		Out["scene_links"] = Info.SceneLinks;
@@ -1075,7 +1085,7 @@ namespace godot
 					if (Table != 0)
 					{
 						PackedByteArray Data = Made->get_data();
-						if (!Xeno::RecolourWholeFrame(Table, Data.ptrw(), static_cast<std::size_t>(Data.size() / 4)))
+						if (!Xeno::RecolourWholeFrame(Job.Path, Table, Data.ptrw(), static_cast<int>(Made->get_width()), static_cast<int>(Made->get_height())))
 						{
 							Made = Ref<Image>();
 						}
@@ -1166,6 +1176,7 @@ namespace godot
 		ClassDB::bind_method(D_METHOD("open_messages"), &XenoCore::open_messages);
 		ClassDB::bind_method(D_METHOD("set_pack", "folder"), &XenoCore::set_pack);
 		ClassDB::bind_method(D_METHOD("pack_part_roots"), &XenoCore::pack_part_roots);
+		ClassDB::bind_method(D_METHOD("set_frames_fix", "path"), &XenoCore::set_frames_fix);
 		ClassDB::bind_method(D_METHOD("pack_pictures"), &XenoCore::pack_pictures);
 		ClassDB::bind_method(D_METHOD("set_options", "hd", "original_shadows", "soft_shadows", "hd_sprites"), &XenoCore::set_options, DEFVAL(true));
 		ClassDB::bind_method(D_METHOD("page_image", "key"), &XenoCore::page_image);

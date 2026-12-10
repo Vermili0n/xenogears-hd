@@ -52,6 +52,10 @@ Put an image of your own disc 1 into the `Games` folder (BIN + CUE or CHD). Disc
 
 You need Windows 10 or 11 and a video card with Vulkan or DirectX 12. Nothing has to be installed. The keys are below; the rest is in `README.txt` inside the build. Building from source: [docs/BUILD.md](docs/BUILD.md).
 
+## New in 1.9.2
+
+- Bug fixes: recoloured characters without patches on faces and clothes, no grey boxes after a map change, Elly's hair and the soldiers' faces in battle fixed. The HD pack is the same as 1.9's.
+
 ## New in 1.9.1
 
 - **Japanese voices from the common undub.** `Play.cmd voices=ja` now finds the most common undub ("UNDUB 2.0") by what is on the disc: a disc of the American program whose battle voices are not the English ones. Before, it was skipped and the voices stayed English without a word (reported by [SumikaKagami](https://github.com/SumikaKagami) in [issue #6](https://github.com/Vermili0n/xenogears-hd/issues/6)).

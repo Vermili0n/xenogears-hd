@@ -88,6 +88,7 @@
 #include "Timing/TickClock.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cctype>
 #include <chrono>
@@ -100,7 +101,10 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <random>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -506,6 +510,43 @@ namespace Xeno
 			return Tables;
 		}
 
+		/**
+		 * A recoloured whole frame's guide (10.12.2026): the frame's own colours, as the game shows them, on each pixel of
+		 * the sprite under the picture (its rectangle X0..X1, Y0..Y1, as it shows; two colours a pixel where parts overlap,
+		 * 0 none). RecolourWholeFrame then takes a picture's pixel only to a table entry whose colour under this palette is
+		 * one the sprite has next to that pixel: by colour alone the lit skin of a forehead was nearer the trousers' tan
+		 * than the skin's own entries and took the trousers' shift (Timothy's green palette, map 9: a dark blue patch).
+		 */
+		struct FWholeFrameGuide
+		{
+			int X0 = 0, Y0 = 0, X1 = 0, Y1 = 0;
+			bool bMirror = false;
+			std::vector<std::array<uint16, 2>> Cells;
+		};
+
+		/** XENO_RECOLOUR_GUIDE=0: no guides, each pixel by its colour alone (the rule before 10.12.2026), to compare. */
+		bool RecolourGuideOn()
+		{
+			static const bool bOn = [] {
+				const char* Value = std::getenv("XENO_RECOLOUR_GUIDE");
+				return Value == nullptr || std::strcmp(Value, "0") != 0;
+			}();
+			return bOn;
+		}
+
+		std::mutex& WholeFrameGuideLock()
+		{
+			static std::mutex Lock;
+			return Lock;
+		}
+
+		/** Each recoloured picture's guide by its key ("<archive>/<hash>-t<table>.webp"), from the first frame found to show it. */
+		std::unordered_map<std::string, std::shared_ptr<const FWholeFrameGuide>>& WholeFrameGuides()
+		{
+			static std::unordered_map<std::string, std::shared_ptr<const FWholeFrameGuide>> Guides;
+			return Guides;
+		}
+
 		struct FWholeFrame
 		{
 			/** The picture's path, and its rectangle in the sprite's own pixels from its feet as it shows. */
@@ -604,7 +645,7 @@ namespace Xeno
 			 * archive is registered as a pack zip (its entries read in place by name, as the pack's pictures are). Its
 			 * pictures form no group: each is asked for when its frame is first found.
 			 */
-			void ReadArchive(const std::string& Archive)
+			void ReadArchive(const std::string& Archive, bool bOver = false)
 			{
 				// An archive of its own (a .zip: its entries by file name), or the frames' folder of the release's one zip
 				// (xhd_frames, already registered as the pack: its entries by whole name).
@@ -668,7 +709,15 @@ namespace Xeno
 							Frame.Picture = Archive + "/" + Base;
 							Frame.bMirror = Mirror != 0;
 							Frame.Group = static_cast<int>(Groups.size());
-							Frames.emplace(std::strtoull(Signature.c_str(), nullptr, 16), std::move(Frame));
+							// Laid over (SetFramesFix): its signatures win over those read before.
+							if (bOver)
+							{
+								Frames.insert_or_assign(std::strtoull(Signature.c_str(), nullptr, 16), std::move(Frame));
+							}
+							else
+							{
+								Frames.emplace(std::strtoull(Signature.c_str(), nullptr, 16), std::move(Frame));
+							}
 							++Read;
 						}
 					}
@@ -763,6 +812,76 @@ namespace Xeno
 				Put(std::get<4>(Item), 8);
 			}
 			return Fnv64(Data.data(), Data.size());
+		}
+
+		/**
+		 * A frame's guide (FWholeFrameGuide) over its whole picture's rectangle: its parts laid as WholeFrameSignature
+		 * places them (each part's rectangle in the sprite's pixels, its texels as they face), each pixel's colours kept.
+		 */
+		std::shared_ptr<const FWholeFrameGuide> BuildWholeFrameGuide(const FVram& Vram, const std::vector<const FSpriteQuad*>& Parts, int X0, int Y0, int X1, int Y1, bool bMirror)
+		{
+			if (X1 <= X0 || Y1 <= Y0)
+			{
+				return nullptr;
+			}
+			auto Guide = std::make_shared<FWholeFrameGuide>();
+			Guide->X0 = X0;
+			Guide->Y0 = Y0;
+			Guide->X1 = X1;
+			Guide->Y1 = Y1;
+			Guide->bMirror = bMirror;
+			const int Across = X1 - X0, Down = Y1 - Y0;
+			Guide->Cells.assign(static_cast<std::size_t>(Across * Down), {0, 0});
+			for (const FSpriteQuad* Part : Parts)
+			{
+				const FSpriteQuad& Quad = *Part;
+				const FTexturePage Page = FTexturePage::FromPortAttribute(Quad.TexturePage);
+				const FClutPosition Clut = FClutPosition::FromPortAttribute(Quad.Clut);
+				const int FirstU = std::min<int>(Quad.U0, Quad.U1), FirstV = std::min<int>(Quad.V0, Quad.V1);
+				const int Wide = std::max(1, std::abs(Quad.U1 - Quad.U0)), High = std::max(1, std::abs(Quad.V1 - Quad.V0));
+				const bool bFlipX = (Quad.Corners[1][0] - Quad.Corners[0][0]) * (Quad.U1 - Quad.U0) < 0;
+				const bool bFlipY = (Quad.Corners[2][1] - Quad.Corners[0][1]) * (Quad.V1 - Quad.V0) < 0;
+				float MinX = 1e9f, MinY = 1e9f, MaxX = -1e9f;
+				for (const FGteVector& Corner : Quad.Corners)
+				{
+					MinX = std::min(MinX, static_cast<float>(Corner[0]));
+					MaxX = std::max(MaxX, static_cast<float>(Corner[0]));
+					MinY = std::min(MinY, static_cast<float>(Corner[1]));
+				}
+				const float PartUnit = (MaxX - MinX) / static_cast<float>(Wide);
+				if (PartUnit <= 0.0f)
+				{
+					continue;
+				}
+				const int Left = static_cast<int>(std::nearbyint(MinX / PartUnit)), Top = static_cast<int>(std::nearbyint(MinY / PartUnit));
+				for (int Row = 0; Row < High; ++Row)
+				{
+					for (int Column = 0; Column < Wide; ++Column)
+					{
+						const uint16 Colour = TexelColor(Vram, Page, Clut, FirstU + Column, FirstV + Row);
+						if (Colour == 0)
+						{
+							continue;
+						}
+						const int X = Left + (bFlipX ? Wide - 1 - Column : Column) - X0;
+						const int Y = Top + (bFlipY ? High - 1 - Row : Row) - Y0;
+						if (X < 0 || Y < 0 || X >= Across || Y >= Down)
+						{
+							continue;
+						}
+						std::array<uint16, 2>& Cell = Guide->Cells[static_cast<std::size_t>(Y * Across + X)];
+						if (Cell[0] == 0 || Cell[0] == Colour)
+						{
+							Cell[0] = Colour;
+						}
+						else
+						{
+							Cell[1] = Colour;
+						}
+					}
+				}
+			}
+			return Guide;
 		}
 
 		uint64 PackKey(uint32 Upload, uint32 Palette)
@@ -1063,49 +1182,182 @@ namespace Xeno
 		return Key.substr(0, Mark) + ".webp";
 	}
 
-	bool RecolourWholeFrame(int Table, uint8_t* Rgba, std::size_t Pixels)
+	bool RecolourWholeFrame(const std::string& Key, int Table, uint8_t* Rgba, int Width, int Height)
 	{
 		const auto Found = WholeFrameTables().find(Table);
-		if (Found == WholeFrameTables().end() || Found->second.empty())
+		if (Found == WholeFrameTables().end() || Found->second.empty() || Width <= 0 || Height <= 0)
 		{
 			return false;
 		}
 		const std::vector<int>& Entries = Found->second;
 		const std::size_t Count = Entries.size() / 6;
-		// The nearest entry of a colour, once per colour (a frame holds a few dozen).
-		std::unordered_map<uint32, std::size_t> Nearest;
-		for (std::size_t Pixel = 0; Pixel < Pixels; ++Pixel)
+		std::shared_ptr<const FWholeFrameGuide> Guide;
 		{
-			uint8_t* At = Rgba + Pixel * 4;
-			if (At[3] == 0)
+			const std::lock_guard<std::mutex> Lock(WholeFrameGuideLock());
+			const auto Kept = WholeFrameGuides().find(Key);
+			if (Kept != WholeFrameGuides().end())
 			{
-				At[0] = At[1] = At[2] = 0;
-				continue;
+				Guide = Kept->second;
 			}
-			const uint32 Colour = static_cast<uint32>(At[0]) | static_cast<uint32>(At[1]) << 8 | static_cast<uint32>(At[2]) << 16;
-			auto Seen = Nearest.find(Colour);
-			if (Seen == Nearest.end())
+		}
+		const auto Distance = [&Entries](const uint8_t* At, std::size_t Entry) {
+			const long long R = static_cast<long long>(At[0]) - Entries[Entry * 6];
+			const long long G = static_cast<long long>(At[1]) - Entries[Entry * 6 + 1];
+			const long long B = static_cast<long long>(At[2]) - Entries[Entry * 6 + 2];
+			return R * R + G * G + B * B;
+		};
+		const int Across = Guide != nullptr ? Guide->X1 - Guide->X0 : 0, Down = Guide != nullptr ? Guide->Y1 - Guide->Y0 : 0;
+		if (Guide == nullptr || Across <= 0 || Down <= 0 || Guide->Cells.size() != static_cast<std::size_t>(Across) * static_cast<std::size_t>(Down))
+		{
+			// By colour alone (no guide): the nearest entry of a colour, once per colour (a frame holds a few dozen); the
+			// first on a tie.
+			std::unordered_map<uint32, std::size_t> Nearest;
+			for (std::size_t Pixel = 0; Pixel < static_cast<std::size_t>(Width) * static_cast<std::size_t>(Height); ++Pixel)
 			{
-				std::size_t Best = 0;
-				long long BestDistance = -1;
-				for (std::size_t Entry = 0; Entry < Count; ++Entry)
+				uint8_t* At = Rgba + Pixel * 4;
+				if (At[3] == 0)
 				{
-					const long long R = static_cast<long long>(At[0]) - Entries[Entry * 6];
-					const long long G = static_cast<long long>(At[1]) - Entries[Entry * 6 + 1];
-					const long long B = static_cast<long long>(At[2]) - Entries[Entry * 6 + 2];
-					const long long Distance = R * R + G * G + B * B;
-					if (BestDistance < 0 || Distance < BestDistance)
+					At[0] = At[1] = At[2] = 0;
+					continue;
+				}
+				const uint32 Colour = static_cast<uint32>(At[0]) | static_cast<uint32>(At[1]) << 8 | static_cast<uint32>(At[2]) << 16;
+				auto Seen = Nearest.find(Colour);
+				if (Seen == Nearest.end())
+				{
+					std::size_t Best = 0;
+					long long BestDistance = -1;
+					for (std::size_t Entry = 0; Entry < Count; ++Entry)
 					{
-						BestDistance = Distance;
-						Best = Entry;
+						const long long D = Distance(At, Entry);
+						if (BestDistance < 0 || D < BestDistance)
+						{
+							BestDistance = D;
+							Best = Entry;
+						}
+					}
+					Seen = Nearest.emplace(Colour, Best).first;
+				}
+				const int* Shift = &Entries[Seen->second * 6 + 3];
+				for (int Channel = 0; Channel < 3; ++Channel)
+				{
+					At[Channel] = static_cast<uint8_t>(std::clamp(static_cast<int>(At[Channel]) + Shift[Channel], 0, 255));
+				}
+			}
+			return true;
+		}
+		// With the guide (FWholeFrameGuide): each sprite pixel's entries, those whose colour under this palette is one of
+		// its colours.
+		std::vector<std::array<int, 4>> CellEntries(Guide->Cells.size(), {-1, -1, -1, -1});
+		{
+			std::unordered_map<uint16, std::vector<int>> OfColour;
+			for (std::size_t Cell = 0; Cell < Guide->Cells.size(); ++Cell)
+			{
+				std::size_t Kept = 0;
+				for (const uint16 Colour : Guide->Cells[Cell])
+				{
+					if (Colour == 0)
+					{
+						continue;
+					}
+					auto Matching = OfColour.find(Colour);
+					if (Matching == OfColour.end())
+					{
+						std::vector<int> List;
+						const int R = (Colour & 31) * 255 / 31, G = (Colour >> 5 & 31) * 255 / 31, B = (Colour >> 10 & 31) * 255 / 31;
+						for (std::size_t Entry = 0; Entry < Count; ++Entry)
+						{
+							const int* E = &Entries[Entry * 6];
+							if (E[0] + E[3] == R && E[1] + E[4] == G && E[2] + E[5] == B)
+							{
+								List.push_back(static_cast<int>(Entry));
+							}
+						}
+						Matching = OfColour.emplace(Colour, std::move(List)).first;
+					}
+					for (const int Entry : Matching->second)
+					{
+						if (Kept < 4)
+						{
+							CellEntries[Cell][Kept++] = Entry;
+						}
 					}
 				}
-				Seen = Nearest.emplace(Colour, Best).first;
 			}
-			const int* Shift = &Entries[Seen->second * 6 + 3];
-			for (int Channel = 0; Channel < 3; ++Channel)
+		}
+		// Every entry is weighed for every pixel: its colour's distance from the pixel's plus Near times the square of
+		// its distance in sprite pixels from where the sprite has it (as far as Reach away; farther counts as Reach + 1),
+		// and the pixel takes the entries' shifts blended by exp(-(cost - least) / Soft). Measured on map 9's recoloured
+		// frames (out/recolour_guide/tune.py): the entries next to a pixel alone gave the sprite pixels' squares at the
+		// edges of their sets; this weighing keeps a lit forehead's skin and runs the shades of a shirt smoothly.
+		constexpr int Reach = 3;
+		constexpr double Near = 1600.0, Soft = 800.0;
+		std::vector<double> Apart(Count), Cost(Count);
+		for (int Y = 0; Y < Height; ++Y)
+		{
+			for (int X = 0; X < Width; ++X)
 			{
-				At[Channel] = static_cast<uint8_t>(std::clamp(static_cast<int>(At[Channel]) + Shift[Channel], 0, 255));
+				uint8_t* At = Rgba + (static_cast<std::size_t>(Y) * static_cast<std::size_t>(Width) + static_cast<std::size_t>(X)) * 4;
+				if (At[3] == 0)
+				{
+					At[0] = At[1] = At[2] = 0;
+					continue;
+				}
+				// The pixel's centre in the sprite's pixels (the picture spans the guide's rectangle; mirrored, it shows flipped).
+				double PX = (X + 0.5) * Across / Width;
+				const double PY = (Y + 0.5) * Down / Height;
+				if (Guide->bMirror)
+				{
+					PX = Across - PX;
+				}
+				const int CellX = std::clamp(static_cast<int>(PX), 0, Across - 1), CellY = std::clamp(static_cast<int>(PY), 0, Down - 1);
+				std::fill(Apart.begin(), Apart.end(), static_cast<double>(Reach + 1));
+				for (int CY = std::max(0, CellY - Reach); CY <= std::min(Down - 1, CellY + Reach); ++CY)
+				{
+					const double DY = std::max({0.0, CY - PY, PY - (CY + 1)});
+					for (int CX = std::max(0, CellX - Reach); CX <= std::min(Across - 1, CellX + Reach); ++CX)
+					{
+						const std::array<int, 4>& Here = CellEntries[static_cast<std::size_t>(CY) * static_cast<std::size_t>(Across) + static_cast<std::size_t>(CX)];
+						if (Here[0] < 0)
+						{
+							continue;
+						}
+						const double DX = std::max({0.0, CX - PX, PX - (CX + 1)});
+						const double D = std::sqrt(DX * DX + DY * DY);
+						for (const int Entry : Here)
+						{
+							if (Entry >= 0 && D < Apart[static_cast<std::size_t>(Entry)])
+							{
+								Apart[static_cast<std::size_t>(Entry)] = D;
+							}
+						}
+					}
+				}
+				double Least = 1e300;
+				for (std::size_t Entry = 0; Entry < Count; ++Entry)
+				{
+					Cost[Entry] = static_cast<double>(Distance(At, Entry)) + Near * Apart[Entry] * Apart[Entry];
+					Least = std::min(Least, Cost[Entry]);
+				}
+				double Sum = 0.0, Shift[3] = {0.0, 0.0, 0.0};
+				for (std::size_t Entry = 0; Entry < Count; ++Entry)
+				{
+					const double Over = (Cost[Entry] - Least) / Soft;
+					if (Over > 20.0)
+					{
+						continue;
+					}
+					const double Weight = std::exp(-Over);
+					Sum += Weight;
+					for (int Channel = 0; Channel < 3; ++Channel)
+					{
+						Shift[Channel] += Weight * Entries[Entry * 6 + 3 + static_cast<std::size_t>(Channel)];
+					}
+				}
+				for (int Channel = 0; Channel < 3; ++Channel)
+				{
+					const int Moved = static_cast<int>(std::lround(static_cast<double>(At[Channel]) + Shift[Channel] / Sum));
+					At[Channel] = static_cast<uint8_t>(std::clamp(Moved, 0, 255));
+				}
 			}
 		}
 		return true;
@@ -4170,6 +4422,22 @@ namespace Xeno
 			const uint64 Signature = WholeFrameSignature(Vram, Parts, Unit);
 			const auto Found = Signature != 0 ? WholeFrames.Frames.find(Signature) : WholeFrames.Frames.end();
 			const bool bFound = Found != WholeFrames.Frames.end();
+			if (bFound && RecolourGuideOn() && Found->second.Picture.find("-t") != std::string::npos)
+			{
+				// A recoloured picture's guide, before its first ask (the loader reads it as it recolours).
+				int Table = 0;
+				WholeFramePictureEntry(Found->second.Picture, Table);
+				if (Table != 0)
+				{
+					const std::lock_guard<std::mutex> Lock(WholeFrameGuideLock());
+					auto& Guides = WholeFrameGuides();
+					if (Guides.find(Found->second.Picture) == Guides.end())
+					{
+						const FWholeFrame& Frame = Found->second;
+						Guides.emplace(Frame.Picture, BuildWholeFrameGuide(Vram, Parts, Frame.X0, Frame.Y0, Frame.X1, Frame.Y1, Frame.bMirror));
+					}
+				}
+			}
 			if (bFound && WholeGroupsAsked.insert(Found->second.Group).second)
 			{
 				for (const std::string& Picture : WholeFrames.Groups[static_cast<std::size_t>(Found->second.Group)])
@@ -4898,6 +5166,63 @@ namespace Xeno
 			int Fighting = -1, Pending = -1;
 			/** Frames out of battle since the last one. */
 			int Outside = 0;
+			/**
+			 * XENO_TOUR_MANUAL=<folder> (10.12.2026, the battle review): every record in turn, each fought until the player
+			 * asks for the next (the cheat tour_next: the battle won, the next one chained), the party three members drawn
+			 * at random for each; <folder>/next.txt the record to begin with (written as each begins, past a record the core
+			 * stopped on), <folder>/problems.txt a line for each record that went wrong.
+			 */
+			bool bManual = false;
+			std::string Folder;
+			std::vector<std::string> Wheres;
+			/** The save's own party, kept as the first drawn party replaces it (0xFE: not yet). */
+			std::array<uint8, 3> SaveParty{0xFE, 0xFE, 0xFE}, SaveInGear{0, 0, 0};
+			/** Parties drawn so far (on foot and in the gears by turns). */
+			int Drawn = 0;
+			/**
+			 * The records the review fights (the user's choice, 10.12.2026: no repeats of the same enemies): each the first
+			 * of its scene and kinds of enemies (the record's byte 0 and its eight enemy types, bits 0-6, 7Fh none; how many
+			 * of each aside); XENO_TOUR_ALL=1 every record. Shown[K]: record K's place among them, -1 left out.
+			 */
+			std::vector<int> Shown;
+			int ShownCount = 0;
+
+			/** Record K is fought with the save's own party: it stopped once with a drawn one (<folder>/plain.txt). */
+			bool Plain(int K) const
+			{
+				std::ifstream File(std::filesystem::u8path(Folder) / "plain.txt");
+				for (int Each = 0; File >> Each;)
+				{
+					if (Each == K)
+					{
+						return true;
+					}
+				}
+				return false;
+			}
+			std::mt19937 Draw{static_cast<uint32>(std::chrono::steady_clock::now().time_since_epoch().count())};
+
+			/** The review's record to begin with next time. */
+			void SaveNext(long long K) const
+			{
+				if (std::FILE* File = std::fopen((std::filesystem::u8path(Folder) / "next.txt").string().c_str(), "wb"))
+				{
+					std::fprintf(File, "%lld\n", std::clamp<long long>(K, 0, static_cast<long long>(Records.size())));
+					std::fclose(File);
+				}
+			}
+
+			/** A line of the review's problems: the record, its stage and where it is from, what went wrong. */
+			void Problem(int K, const std::string& Why) const
+			{
+				if (std::FILE* File = std::fopen((std::filesystem::u8path(Folder) / "problems.txt").string().c_str(), "ab"))
+				{
+					const bool bKnown = K >= 0 && static_cast<std::size_t>(K) < Records.size();
+					std::fprintf(File, "record %d stage %s %s: %s\n", K, bKnown ? Records[static_cast<std::size_t>(K)].first.c_str() : "-",
+						bKnown ? Wheres[static_cast<std::size_t>(K)].c_str() : "-", Why.c_str());
+					std::fclose(File);
+				}
+			}
 
 			FTour()
 			{
@@ -4918,10 +5243,51 @@ namespace Xeno
 					if (Record.size() == 0x20)
 					{
 						Records.emplace_back(Stage, std::move(Record));
+						Wheres.push_back(Where);
 					}
 				}
 				bOn = !Records.empty();
-				std::fprintf(stderr, "tour: %zu records from %s\n", Records.size(), Path);
+				if (const char* Manual = std::getenv("XENO_TOUR_MANUAL"); bOn && Manual != nullptr && *Manual != 0)
+				{
+					bManual = true;
+					Folder = Manual;
+					const bool bAll = std::getenv("XENO_TOUR_ALL") != nullptr && std::string(std::getenv("XENO_TOUR_ALL")) == "1";
+					// Event battles left out (the user, 10.12.2026: their scenes go on after the win and the review starts
+					// again past each): a battle event's script (byte 3) or the event flag (FormationFlags::EventBattle,
+					// byte 1); XENO_TOUR_EVENTS=1 keeps them.
+					const bool bEvents = std::getenv("XENO_TOUR_EVENTS") != nullptr && std::string(std::getenv("XENO_TOUR_EVENTS")) == "1";
+					std::set<std::pair<uint8, std::set<uint8>>> Seen;
+					Shown.assign(Records.size(), -1);
+					for (std::size_t K = 0; K < Records.size(); ++K)
+					{
+						const std::vector<uint8>& Record = Records[K].second;
+						if (!bEvents && (Record[3] != 0 || (Record[1] & 0x20) != 0))
+						{
+							continue;
+						}
+						std::set<uint8> Kinds;
+						for (std::size_t At = 7; At < 15; ++At)
+						{
+							if ((Record[At] & 0x7F) != 0x7F)
+							{
+								Kinds.insert(static_cast<uint8>(Record[At] & 0x7F));
+							}
+						}
+						if (bAll || Seen.emplace(Record[0], std::move(Kinds)).second)
+						{
+							Shown[K] = ShownCount++;
+						}
+					}
+					std::error_code Error;
+					std::filesystem::create_directories(std::filesystem::u8path(Folder), Error);
+					std::ifstream Saved(std::filesystem::u8path(Folder) / "next.txt");
+					long long From = 0;
+					if (Saved >> From && From > 0 && From < static_cast<long long>(Records.size()))
+					{
+						Next = static_cast<std::size_t>(From);
+					}
+				}
+				std::fprintf(stderr, "tour: %zu records from %s%s\n", Records.size(), Path, bManual ? (", review from record " + std::to_string(Next)).c_str() : "");
 			}
 		};
 		FTour Tour;
@@ -4936,6 +5302,11 @@ namespace Xeno
 		/** The tour's record K is not to be fought: its stage is dumped, or it was tried and marked (TourMark). */
 		bool TourSkips(std::size_t K) const
 		{
+			if (Tour.bManual)
+			{
+				// The review: a record whose scene and kinds of enemies an earlier one has (FTour::Shown).
+				return K < Tour.Shown.size() && Tour.Shown[K] < 0;
+			}
 			const std::filesystem::path Stage = std::filesystem::path(GroundDump.Folder) / ("stage" + Tour.Records[K].first);
 			std::error_code Error;
 			return std::filesystem::exists(Stage / "ground.jsonl", Error) || std::filesystem::exists(Stage / ("failed_" + std::to_string(K) + ".txt"), Error)
@@ -4945,6 +5316,26 @@ namespace Xeno
 		/** Marks the tour's record K as tried: <its stage>/<Kind>_<K>.txt with Why. */
 		void TourMark(int K, const char* Kind, const std::string& Why)
 		{
+			if (Tour.bManual)
+			{
+				// The review: a line of its problems; a record the core stopped on with a drawn party is fought again with the
+				// save's own (an event battle may want its own members), one that stopped with it is passed, as is one that
+				// did not end or broke the chain (an event battle: its own party would not change that).
+				if (K >= 0 && !Tour.Plain(K) && Why.find("stopped") != std::string::npos)
+				{
+					if (std::FILE* File = std::fopen((std::filesystem::u8path(Tour.Folder) / "plain.txt").string().c_str(), "ab"))
+					{
+						std::fprintf(File, "%d\n", K);
+						std::fclose(File);
+					}
+					Tour.Problem(K, std::string(Kind) + ": " + Why + " (again with the save's own party)");
+					Tour.SaveNext(K);
+					return;
+				}
+				Tour.Problem(K, std::string(Kind) + ": " + Why + " (passed)");
+				Tour.SaveNext(K + 1);
+				return;
+			}
 			if (K < 0)
 			{
 				return;
@@ -8506,6 +8897,17 @@ namespace Xeno
 		return {Impl->PackFrames, Impl->PackGround, Impl->PackWorld};
 	}
 
+	std::string FSession::SetFramesFix(const std::string& Path)
+	{
+		std::error_code Error;
+		if (!std::filesystem::is_regular_file(std::filesystem::u8path(Path), Error))
+		{
+			return "no frames fix at " + Path;
+		}
+		WholeFrames.ReadArchive(Path, true);
+		return {};
+	}
+
 	std::string FSession::SetPack(const std::string& Folder)
 	{
 		FImpl& I = *Impl;
@@ -9252,7 +9654,7 @@ namespace Xeno
 		if (I.Tour.bOn && I.Tour.LastStep >= 0)
 		{
 			I.Tour.Outside = I.Loop->Battle() != nullptr ? 0 : I.Tour.Outside + 1;
-			if (I.Tour.Outside >= 600)
+			if (I.Tour.Outside >= (I.Tour.bManual ? 240 : 600))
 			{
 				I.TourBlame("failed", "the chain broke: no battle followed");
 				std::fprintf(stderr, "tour: no battle for 600 frames: exit\n");
@@ -9269,16 +9671,16 @@ namespace Xeno
 			if (bNew)
 			{
 				// The battle before left no dump: its record is marked, the stage's next formation is taken later.
-				if (I.Tour.Fighting >= 0 && !I.TourDumped(I.Tour.Fighting))
+				if (!I.Tour.bManual && I.Tour.Fighting >= 0 && !I.TourDumped(I.Tour.Fighting))
 				{
 					I.TourMark(I.Tour.Fighting, "nodump", "the battle ended without a dump");
 				}
 				I.Tour.Fighting = I.Tour.Pending;
 				I.Tour.Pending = -1;
-				// The next record: of another stage than this battle's, not dumped, not tried.
+				// The next record: of another stage than this battle's, not dumped, not tried (the review: the next one).
 				for (std::size_t K = I.Tour.Next; K < I.Tour.Records.size(); ++K)
 				{
-					if (!I.TourSkips(K) && (I.Tour.Fighting < 0 || I.Tour.Records[K].first != I.Tour.Records[static_cast<std::size_t>(I.Tour.Fighting)].first))
+					if (!I.TourSkips(K) && (I.Tour.bManual || I.Tour.Fighting < 0 || I.Tour.Records[K].first != I.Tour.Records[static_cast<std::size_t>(I.Tour.Fighting)].first))
 					{
 						I.Tour.Pending = static_cast<int>(K);
 						break;
@@ -9293,11 +9695,71 @@ namespace Xeno
 					Kernel.BattleKind = 0;
 					I.Tour.Next = static_cast<std::size_t>(I.Tour.Pending) + 1;
 				}
+				if (I.Tour.bManual)
+				{
+					// The review: the chained battle's party, three of the characters who have joined (the battle takes only
+					// those: BattleSetup.cpp's ChooseParty, joined and in the menu) drawn at random; the battle reads the party
+					// as it begins. Next time the review begins at this battle.
+					FGameState& Game = I.Session->Game();
+					const uint16 Joined = static_cast<uint16>(Game.JoinedCharacters() & Game.MenuCharacters() & 0x7FF);
+					std::vector<uint8> Members;
+					for (int Character = 0; Character < FGameState::CharacterCount; ++Character)
+					{
+						if ((Joined & (1u << Character)) != 0)
+						{
+							Members.push_back(static_cast<uint8>(Character));
+						}
+					}
+					std::shuffle(Members.begin(), Members.end(), I.Tour.Draw);
+					std::array<uint8, 3> Party{0xFF, 0xFF, 0xFF};
+					for (std::size_t Slot = 0; Slot < Party.size() && Slot < Members.size(); ++Slot)
+					{
+						Party[Slot] = Members[Slot];
+					}
+					// XENO_TOUR_KEEP_PARTY=1, or a record already retried (plain.txt): the save's own party.
+					static const bool bKeep = std::getenv("XENO_TOUR_KEEP_PARTY") != nullptr && std::string(std::getenv("XENO_TOUR_KEEP_PARTY")) == "1";
+					// On foot (the party's in-gear bytes, which the battle reads as it sets the party up: BattleSetup.cpp; the
+					// user's choice, 10.12.2026); XENO_TOUR_GEARS=1: on foot and in the gears by turns.
+					static const bool bGears = std::getenv("XENO_TOUR_GEARS") != nullptr && std::string(std::getenv("XENO_TOUR_GEARS")) == "1";
+					const uint8 InGear = static_cast<uint8>(bGears ? ++I.Tour.Drawn % 2 : 0);
+					if (I.Tour.Pending >= 0 && !Members.empty() && !bKeep && !I.Tour.Plain(I.Tour.Pending))
+					{
+						if (I.Tour.SaveParty[0] == 0xFE)
+						{
+							I.Tour.SaveParty = Game.Party();
+							for (int Slot = 0; Slot < 3; ++Slot)
+							{
+								I.Tour.SaveInGear[static_cast<std::size_t>(Slot)] = Game.PartySlotInGear(Slot);
+							}
+						}
+						Game.SetParty(Party);
+						for (int Slot = 0; Slot < 3; ++Slot)
+						{
+							Game.SetPartySlotInGear(Slot, InGear);
+						}
+					}
+					else if (I.Tour.SaveParty[0] != 0xFE)
+					{
+						Game.SetParty(I.Tour.SaveParty);
+						for (int Slot = 0; Slot < 3; ++Slot)
+						{
+							Game.SetPartySlotInGear(Slot, I.Tour.SaveInGear[static_cast<std::size_t>(Slot)]);
+						}
+						Party = I.Tour.SaveParty;
+					}
+					I.Tour.SaveNext(I.Tour.Fighting >= 0 ? I.Tour.Fighting : I.Tour.Pending);
+					std::fprintf(stderr, "tour: review: %zu characters to draw from; next battle's party %d %d %d %s\n", Members.size(), Party[0], Party[1], Party[2],
+						InGear != 0 ? "in the gears" : "on foot");
+				}
 				// For the driver: the records fought and on its way (a hang is one of theirs).
-				if (std::FILE* File = std::fopen((std::filesystem::path(I.GroundDump.Folder) / "current.txt").string().c_str(), "wb"))
+				if (std::FILE* File = I.Tour.bManual ? nullptr : std::fopen((std::filesystem::path(I.GroundDump.Folder) / "current.txt").string().c_str(), "wb"))
 				{
 					std::fprintf(File, "%d %d\n", I.Tour.Fighting, I.Tour.Pending);
 					std::fclose(File);
+				}
+				if (I.Tour.bManual && I.Tour.bChained)
+				{
+					std::fprintf(stderr, "tour: review: the battle before ended %d frames after its win\n", I.Tour.SinceChain);
 				}
 				I.Tour.Frames = 0;
 				I.Tour.bChained = false;
@@ -9328,18 +9790,23 @@ namespace Xeno
 			const bool bDumped = I.GroundDump.WrittenAt > I.FramesAfter - I.Tour.Frames;
 			// The battle the state leads to (no record's) is left at once; a record's after 600 frames with its dump
 			// written (the camera has shown the stage round), or after TourFrames without one.
-			const bool bDue = I.Tour.Fighting < 0 ? I.Tour.Frames >= 90 : (bDumped && I.Tour.Frames >= 600) || I.Tour.Frames >= FImpl::FTour::TourFrames;
+			// The review: a record's battle waits for the player (tour_next).
+			const bool bDue = I.Tour.Fighting < 0 ? I.Tour.Frames >= 90
+				: !I.Tour.bManual && ((bDumped && I.Tour.Frames >= 600) || I.Tour.Frames >= FImpl::FTour::TourFrames);
 			// A battle that goes on after its win (an event keeps an enemy acting with no HP): its end set won 300 frames
 			// on, and 900 frames on the process ends, for the driver to start the next run past this stage.
 			if (I.Tour.bChained)
 			{
 				++I.Tour.SinceChain;
-				if (I.Tour.SinceChain == 300 || I.Tour.SinceChain == 600)
+				// The review sooner (10.12.2026: a won battle ends 39-134 frames after its win, its results taken on by
+				// Cross; an event battle's scene goes on, and the player waited 15 s at each).
+				const int GoesOn = I.Tour.bManual ? 240 : 300, Stops = I.Tour.bManual ? 360 : 900;
+				if (I.Tour.SinceChain == GoesOn || (!I.Tour.bManual && I.Tour.SinceChain == 600))
 				{
 					const_cast<FBattleContext&>(I.Loop->Battle()->Runtime().Context()).End = BattleEnd::Won;
 					std::fprintf(stderr, "tour: the battle goes on %d frames after its win: its end set won\n", I.Tour.SinceChain);
 				}
-				if (I.Tour.SinceChain >= 900)
+				if (I.Tour.SinceChain >= Stops)
 				{
 					if (!I.TourDumped(I.Tour.Fighting))
 					{
@@ -10173,6 +10640,21 @@ namespace Xeno
 	{
 		FFrameInfo Info;
 		const FImpl& I = *Impl;
+		if (I.Tour.bManual)
+		{
+			Info.bTourManual = true;
+			// Cross only once the battle's win is asked for (the state's own after 90 frames, a record's on Space): tapped
+			// in the battle itself it started the party's attack, and the next battle began over its playback.
+			Info.bTourSkip = I.Tour.bChained;
+			// The battle's place among those the review fights (FTour::Shown), and their number.
+			Info.TourRecord = I.Tour.Fighting >= 0 && static_cast<std::size_t>(I.Tour.Fighting) < I.Tour.Shown.size() ? I.Tour.Shown[static_cast<std::size_t>(I.Tour.Fighting)] : -1;
+			Info.TourRecords = I.Tour.ShownCount;
+			if (I.Tour.Fighting >= 0)
+			{
+				const std::size_t K = static_cast<std::size_t>(I.Tour.Fighting);
+				Info.TourWhere = "stage " + I.Tour.Records[K].first + ", " + I.Tour.Wheres[K];
+			}
+		}
 		Info.PaletteHeld = I.PaletteHeldLookups;
 		Info.HdUpload = I.HdUpload;
 		Info.HdRect = I.HdRect;
@@ -12374,6 +12856,28 @@ namespace Xeno
 			Settings.Balance.Encounters = I.bEncountersOff ? EEncounterRate::None : EEncounterRate::Original;
 			Session.SetSettings(Settings);
 			return {};
+		}
+		if (Verb == "tour_next")
+		{
+			// The battle review (XENO_TOUR_MANUAL): this battle won as F4 wins it; the next record's battle is already
+			// chained (FImpl::FTour), and the tour asks for the win again until the battle takes it.
+			if (!I.Tour.bManual)
+			{
+				return "not in the battle review";
+			}
+			if (I.Tour.Fighting < 0 || I.Tour.bChained)
+			{
+				return "the next battle is on its way";
+			}
+			const std::string Won = Cheat("win");
+			if (!Won.empty() && Won.find("already decided") == std::string::npos && Won.find("goes on") == std::string::npos)
+			{
+				return Won;
+			}
+			I.Tour.bChained = true;
+			I.Tour.bWon = Won.empty() || Won.find("already decided") != std::string::npos;
+			I.Tour.SinceChain = 0;
+			return I.Tour.Pending < 0 ? "the last record: the review ends after this battle" : std::string{};
 		}
 		const FCheatState Now = CheatState();
 		if (Verb == "win")

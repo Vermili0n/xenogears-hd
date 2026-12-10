@@ -202,10 +202,13 @@ namespace Xeno
 	 * archive's tables.txt. WholeFramePictureEntry gives the entry to read ("<archive>/<hash>.webp") and the table (0 none);
 	 * RecolourWholeFrame applies a table to RGBA rows in place (pack_frames.py's rule, integers: each pixel with alpha
 	 * over 0 shifted by its nearest table colour's shift, the first on a tie, clamped; alpha 0 becomes (0, 0, 0, 0)).
-	 * The tables are read as XENO_WHOLE_FRAMES is (the session's start), before any picture is asked for.
+	 * Since 10.12.2026, where the session kept the frame's guide under Key (its first frame found showing it;
+	 * XENO_RECOLOUR_GUIDE=0 none), each entry weighed by its colour's distance and by how far from that pixel the sprite
+	 * itself has it, the shifts blended by weight: by colour alone a lit forehead took the trousers' shift. The tables are read as XENO_WHOLE_FRAMES is (the session's start), before any
+	 * picture is asked for.
 	 */
 	std::string WholeFramePictureEntry(const std::string& Key, int& Table);
-	bool RecolourWholeFrame(int Table, uint8_t* Rgba, std::size_t Pixels);
+	bool RecolourWholeFrame(const std::string& Key, int Table, uint8_t* Rgba, int Width, int Height);
 
 	/** How the drawing is made. */
 	struct FDrawOptions
@@ -335,6 +338,14 @@ namespace Xeno
 		int ScreenWidth = 320, ScreenHeight = 224;
 		/** In battle: the show's frame number, the HUD's primitives and a hash of where they are (a cursor moved changes it). */
 		int BattleStep = 0, HudPrimitives = 0;
+		/**
+		 * The battle review (XENO_STAGE_TOUR with XENO_TOUR_MANUAL, 10.12.2026): on, the record being fought (-1: the
+		 * state's own battle), the records, its stage and where it is from, and whether the shell is to press Cross on
+		 * (the state's own battle, or a battle won on the player's word until the next one begins).
+		 */
+		bool bTourManual = false, bTourSkip = false;
+		int TourRecord = -1, TourRecords = 0;
+		std::string TourWhere;
 		uint32_t HudHash = 0;
 		/** In battle: the links of the frame's drawing order in the scene (before the fade and the HUD) and after them. */
 		int SceneLinks = 0, OverLinks = 0;
@@ -543,6 +554,12 @@ namespace Xeno
 		/** What SetPack took from the release's one zip (FImpl::TakePackParts): the whole frames' root, the ground's roots
 		 *  (';'), the world map ground's root; empty where it took none (a variable set, or the zip has no such part). */
 		std::array<std::string, 3> PackPartRoots() const;
+		/**
+		 * A small whole-frames archive laid over the pack's (tools/frames_fix.py, 10.12.2026; main.gd: the release's
+		 * data/frames_fix.zip, read after the pack): tools/pack_frames.py's format 1 without tables, its signatures
+		 * winning over those read before. An error, or empty.
+		 */
+		std::string SetFramesFix(const std::string& Path);
 		/**
 		 * Reads the names of the pack's whole-page pictures (the user's core's -texture-replacements-pages: a texture page,
 		 * 256 rows of its width in units, and the CLUT), the last resort for sprite pieces; an error, or empty.
