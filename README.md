@@ -38,6 +38,8 @@ XenogearsHD\
 
 **If you played an earlier version:** the pack of 2.0 is new, download it even if you have the one from 1.9, and put it in place of the old file. A `pack` folder unpacked for 1.8 is left unused; you may delete it to free the disk. Do not unpack the new archive: unpacked, it has no whole frames and no ground (characters in pieces, seams on the ground), and the game says so with a line over the picture.
 
+**If you prefer the characters of the first version:** 1.9.2 is still available. Take the program from the [1.9.2 release](https://github.com/Vermili0n/xenogears-hd/releases/tag/1.9.2) and its own HD pack, `XenogearsHD_pack.zip` (18.5 GB): [direct link](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v1.9/XenogearsHD_pack.zip). Keep it in a separate folder from 2.0: both packs have the same file name.
+
 SHA-256 of the archive: `642ea3fedac299fb39075a87a9f483e26d3f28c6de0d0745b38233c5e25257c1`
 
 ### Step 3. Add your disc image
