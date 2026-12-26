@@ -10,13 +10,9 @@ There are no game images here and there never will be — you need an image of y
 
 ## Video
 
-[![Xenogears HD: Original vs HD](https://img.youtube.com/vi/mI5Y5vibYDw/maxresdefault.jpg)](https://www.youtube.com/watch?v=mI5Y5vibYDw)
+[![Xenogears HD: Original, Version 1, Version 2.0](https://img.youtube.com/vi/1IULImtodIY/maxresdefault.jpg)](https://www.youtube.com/watch?v=1IULImtodIY)
 
-[Original vs HD](https://www.youtube.com/watch?v=mI5Y5vibYDw): the same frames side by side, the original on the left and HD on the right (1.5 minutes)
-
-| [![Xenogears HD: all Deathblows of Fei, Citan and Emeralda](https://img.youtube.com/vi/cxWjZwgbCas/hqdefault.jpg)](https://www.youtube.com/watch?v=cxWjZwgbCas) | [![Xenogears HD: a walk around Kislev](https://img.youtube.com/vi/Ez5WRn55g5s/hqdefault.jpg)](https://www.youtube.com/watch?v=Ez5WRn55g5s) |
-|:---:|:---:|
-| [All 34 Deathblows of Fei, Citan and Emeralda](https://www.youtube.com/watch?v=cxWjZwgbCas), recorded straight from the game (7 minutes) | [A walk around Kislev](https://www.youtube.com/watch?v=Ez5WRn55g5s): the townspeople in HD |
+[Original, Version 1, Version 2.0](https://www.youtube.com/watch?v=1IULImtodIY): six scenes of the game, each shown as the original, then the first version, then 2.0 (1.5 minutes)
 
 ## How to run it
 
@@ -28,7 +24,7 @@ Unpack the archive anywhere. A folder named `XenogearsHD` appears — that is th
 
 ### Step 2. Download the HD pack
 
-Download `XenogearsHD_pack.zip` (18.5 GB): [direct link](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v1.9/XenogearsHD_pack.zip), or the mirror on [Google Drive](https://drive.google.com/drive/folders/1iDPGPwMzi1GitigT3qMSdxENhRjSD68R?usp=sharing) (Drive stops downloads for a day when a file is downloaded too often). It is not on GitHub: it is too big.
+Download `XenogearsHD_pack.zip` (18.6 GB): [direct link](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.0/XenogearsHD_pack.zip), or the mirror on [Google Drive](https://drive.google.com/drive/folders/1wATdKORHMvlJCTB3GWHqCixVP2y-ybcJ?usp=sharing) (Drive stops downloads for a day when a file is downloaded too often). It is not on GitHub: it is too big.
 
 Since 1.9 the pack is one archive with everything in it: the HD pictures, the characters' and monsters' frames redrawn whole, and the ground of the field, the battles and the world map without seams. **Do not unpack it.** Put `XenogearsHD_pack.zip` as it is into the `XenogearsHD` folder from step 1, next to `Play.cmd` (or into its `pack` folder). The game reads it in place: no unpacking, no waiting on the first run.
 
@@ -40,9 +36,9 @@ XenogearsHD\
     ...
 ```
 
-**If you played 1.8 with the pack unpacked:** just put the new archive in; the game takes it and leaves the old `pack` folder unused. You may delete the old folder to free the disk. Do not unpack the new archive: unpacked, it has no whole frames and no ground (characters in pieces, seams on the ground), and the game says so with a line over the picture.
+**If you played an earlier version:** the pack of 2.0 is new, download it even if you have the one from 1.9, and put it in place of the old file. A `pack` folder unpacked for 1.8 is left unused; you may delete it to free the disk. Do not unpack the new archive: unpacked, it has no whole frames and no ground (characters in pieces, seams on the ground), and the game says so with a line over the picture.
 
-SHA-256 of the archive: `29fbd7c5c5aa996c1c6deec0d0f036f707d1665c5afb05899ca69b17682fc87c`
+SHA-256 of the archive: `642ea3fedac299fb39075a87a9f483e26d3f28c6de0d0745b38233c5e25257c1`
 
 ### Step 3. Add your disc image
 
@@ -51,6 +47,15 @@ Put an image of your own disc 1 into the `Games` folder (BIN + CUE or CHD). Disc
 ### Step 4. Run `Play.cmd`
 
 You need Windows 10 or 11 and a video card with Vulkan or DirectX 12. Nothing has to be installed. The keys are below; the rest is in `README.txt` inside the build. Building from source: [docs/BUILD.md](docs/BUILD.md).
+
+## New in 2.0
+
+- **Redrawn characters.** The party, the story's characters, NPCs, the enemies fought on foot and the gears' sprites. (The 3D gears of the gear battles are the game's own models, as before.)
+- **Your own controls.** F1 → Controls: every button of the pad on a key and a gamepad button of your choice, walking speed by how far the stick is pushed, the stick's dead zone.
+- **The camera with the mouse.** Off by default, turned on in F1 → Controls: hold the right button to turn, the wheel zooms, the middle button puts the view back; the right stick does the same. On the field and the world map, while you control the hero.
+- **Fixed:** doors and gates open on the screen; people sit at tables and in chairs, not on top of them; Deathblows, dashes and thrown figures are drawn as whole pictures; holograms are see-through; hanging signs sway smoothly; lines between the ground's tiles seen from afar are gone; the old pictures no longer flash by as a character starts to run; the game keeps within the video memory instead of crashing; the F4 cheat in a battle's menu and the F6 report no longer freeze it.
+- **The Russian translation with Japanese voices** (the FULL UNDUB discs, Ver. 1.1) starts now; asked for by ustal060718-coder ([issue #9](https://github.com/Vermili0n/xenogears-hd/issues/9)) and alexandrage ([issue #10](https://github.com/Vermili0n/xenogears-hd/issues/10)). The controls and the mouse camera were asked for by Erridian ([issue #11](https://github.com/Vermili0n/xenogears-hd/issues/11)).
+- **A new HD pack: download it again.** The 1.9 pack does not have the new drawings.
 
 ## New in 1.9.2
 
@@ -104,6 +109,8 @@ The steps are in that repository's README. I have not run the tool myself, so qu
 
 A gamepad works: A / B / X / Y are cross / circle / square / triangle, LB / RB are L1 / R1, the triggers are L2 / R2, Start / Back are Start / Select.
 
+These are the keys the game starts with. The **Controls** tab of the F1 panel puts each button on another key or gamepad button, and turns on the camera with the mouse and the right stick: hold the right button to turn, the wheel zooms, the middle button (R3) puts the view back.
+
 The mod's own lines — the F1 panel, the notes over the game, the black window that checks the discs before the start — are in English or Russian; the game's text is the one on your disc. The language is chosen by itself: Russian with the Russian disc or a Russian Windows, English otherwise. The **Language / Язык** button on the F1 panel switches it in the game, and the game remembers the choice; from a command prompt, `Play.cmd ui=en` or `Play.cmd ui=ru` sets it for that run.
 
 ## Why I did this
@@ -118,14 +125,16 @@ As a test I played the game through, from the start to the credits. And I enjoye
 
 This mod is not an emulator. The game runs on top of the open-source core [Weltall](https://github.com/Roman215/Weltall), which re-implements the logic of Xenogears. The core is not my work. Without it none of this would exist, and I want to say so at the top rather than in small print at the bottom.
 
+Thanks to [switchtengoku-ux](https://github.com/switchtengoku-ux) for the idea behind the whole frames of 1.9, a sprite's frame redrawn whole and shown in place of the game's pieces, and for showing in their own redraw of the characters what is possible and how it should be done: without that there would be no redrawn characters in 2.0 ([issue #2](https://github.com/Vermili0n/xenogears-hd/issues/2)). The drawings and the code here are our own.
+
 Thanks to the Godot team as well: the shell is built on it.
 
-Thanks to [thousandwheels-coder](https://github.com/thousandwheels-coder) for the sun shadow fixes (characters' shadows start at their feet, walls and roofs keep their shadows as the camera turns) and for the reader that plays the HD pack straight from its zip, both sent in [issue #6](https://github.com/Vermili0n/xenogears-hd/issues/6), for the patches that recognise the undub's discs and draw the movie subtitles over the HD video (issues [#6](https://github.com/Vermili0n/xenogears-hd/issues/6) and [#7](https://github.com/Vermili0n/xenogears-hd/issues/7)), and for the [Android port](https://github.com/thousandwheels-coder/xenogears-hd-android). Thanks to [switchtengoku-ux](https://github.com/switchtengoku-ux) for the idea behind the whole frames of 1.9: a sprite's frame redrawn whole and shown in place of the game's pieces, as he does it in his own work on the characters ([issue #2](https://github.com/Vermili0n/xenogears-hd/issues/2)); the drawings and the code here are our own. Thanks to [Hyunkoz](https://github.com/Hyunkoz) for reporting the movie subtitles missing on the undub's discs ([issue #7](https://github.com/Vermili0n/xenogears-hd/issues/7)), to [Nicleox](https://github.com/Nicleox) for the work on the HD movies ([issue #8](https://github.com/Vermili0n/xenogears-hd/issues/8)) and to [SumikaKagami](https://github.com/SumikaKagami) for asking for the Japanese voices.
+Thanks to [thousandwheels-coder](https://github.com/thousandwheels-coder) for the sun shadow fixes (characters' shadows start at their feet, walls and roofs keep their shadows as the camera turns) and for the reader that plays the HD pack straight from its zip, both sent in [issue #6](https://github.com/Vermili0n/xenogears-hd/issues/6), for the patches that recognise the undub's discs and draw the movie subtitles over the HD video (issues [#6](https://github.com/Vermili0n/xenogears-hd/issues/6) and [#7](https://github.com/Vermili0n/xenogears-hd/issues/7)), and for the [Android port](https://github.com/thousandwheels-coder/xenogears-hd-android). Thanks to [Hyunkoz](https://github.com/Hyunkoz) for reporting the movie subtitles missing on the undub's discs ([issue #7](https://github.com/Vermili0n/xenogears-hd/issues/7)), to [Nicleox](https://github.com/Nicleox) for the work on the HD movies ([issue #8](https://github.com/Vermili0n/xenogears-hd/issues/8)) and to [SumikaKagami](https://github.com/SumikaKagami) for asking for the Japanese voices.
 
 ## What is here
 
 - **The port.** A Godot shell and a bridge to the Weltall core, with our patches to the core.
-- **The HD texture pack.** Redrawn sprites of the heroes, story characters, townspeople, gears and some of the enemies, portraits, interface elements; improved scene textures. It began as a texture pack for RetroArch (the Beetle PSX HW core); in its present form (`.bc7` files) the stock core does not read it — see `sprites/bc7`.
+- **The HD texture pack.** Redrawn sprites of the heroes, story characters, townspeople, gears and enemies, portraits, interface elements; improved scene textures. It began as a texture pack for RetroArch (the Beetle PSX HW core); in its present form (`.bc7` files) the stock core does not read it — see `sprites/bc7`.
 - **The sources of everything.** The port, the checking tools and the whole pipeline the sprites were drawn with.
 
 The scene textures come from a pack I bought several years ago from a private person; I no longer remember the author's name. If you recognise your work, write to me and I will credit you.
@@ -142,11 +151,11 @@ The scene textures come from a pack I bought several years ago from a private pe
 
 Plainly:
 
-- Not everything was redrawn well. Bart, for one, turned out to be hard.
+- Not everything was redrawn well. Bart, for one, turned out to be hard: his trousers are wider than in the official art.
 - Some sprites may be off in colour: the same character can come out in slightly different shades from frame to frame.
-- Some characters and monsters stay in their original pixels in places: the pack has no pictures for them.
-- The game has not been played through in 1.9. The beginning, separate scenes and saves from different places were checked by eye, and an automatic sweep went over 730 maps. If somewhere a character is in pieces, the ground has a seam or a black patch shows, press F6 there and attach the report folder to an issue.
-- 2,163 of the 47,889 sprite frames cannot be built whole from the disc's data and stay in pieces: some crowd sets, a few sets that load their pictures from elsewhere, one variant of a robot, Ramsus's set.
+- A few characters and scenes stay in their original pixels or keep the older drawings, and most objects are not redrawn.
+- I played the game through on the new drawings, both discs, and fixed what I saw. Not every townsperson and side scene was looked at. If somewhere a character is in pieces, the ground has a seam or a black patch shows, press F6 there and attach the report folder to an issue.
+- Some sprite frames cannot be built whole from the disc's data and are drawn in pieces.
 - The sea's surf on the world map stays soft: the pack has no full set of its animated tiles.
 - The sun's shadows keep hard edges.
 - Text that is part of pictures (menus, the battle ring, the title) is in English.
@@ -163,14 +172,14 @@ I have nothing to hide: the main work was done by AI.
 1. ChatGPT redrew the character art from the old originals.
 2. From that art Nano Banana drew reference sheets of the characters.
 3. On those and on the original sprites I trained a model of my own.
-4. That model drew all the frames.
+4. That model drew all the frames up to version 1.9. For 2.0 the characters were redrawn by an OpenAI image model, sheet by sheet, from the original sprites, posed dummies and the approved look of each character; what it got wrong was measured against the sprite and drawn again.
 5. The lion's share of the rest — the port, the tools, the pipeline, the bug hunting — was done by Claude. I wrote the instructions and looked for bugs and drawing flaws together with it.
 
 More about the pipeline: [docs/SPRITES.md](docs/SPRITES.md).
 
 ## What it cost
 
-I did not keep exact count. Roughly 500 dollars and two weeks of my time, I think. A lot of that time went into finding the approach: how best to set it all up, from the RetroArch emulator to a port on Godot.
+I did not keep exact count. Up to 1.9 it was roughly 500 dollars and two weeks of my time, I think; the redrawing for 2.0 came on top of that. A lot of that time went into finding the approach: how best to set it all up, from the RetroArch emulator to a port on Godot.
 
 ## Working with the sprites
 

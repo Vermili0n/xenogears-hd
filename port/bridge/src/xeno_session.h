@@ -180,6 +180,17 @@ namespace Xeno
 		bool bCanWin = false;
 		/** The enemies still standing in the battle. */
 		int EnemiesLeft = 0;
+		/** In a battle: the party slot whose turn the command menu serves (FBattlePartyInput::Actor), and the menu's state. */
+		int Acting = -1;
+		int MenuState = -1;
+		/** The menu's routines under way, the attack buttons taken this turn, the AP left (for a recording's turns). */
+		int MenuDepth = 0;
+		/** Where the battle stands (for the reports): the turn's step, the story script's (routine, step, actor, command), its end. */
+		std::string Where;
+		int Buttons = 0;
+		int ApLeft = 0;
+		/** Each enemy slot's HP (a gear's part's in a gear), -1 for a slot not in the battle. */
+		std::vector<int> EnemyHp;
 		int Program = -1;
 		uint32_t Gold = 0;
 		std::vector<FCheatHero> Party;
@@ -224,6 +235,27 @@ namespace Xeno
 		 * their original texels, the scenery, models, portraits and HUD still from the pack (F3's "scenery only").
 		 */
 		bool bHdSprites = true;
+	};
+
+	/**
+	 * The player's view of the running field or world map (FSession::ViewState): the offsets the last frame was shown
+	 * with (Zoom a factor of the game's distance, 1 the game's; Tilt and Turn in degrees), whether that frame had the
+	 * game's own view, and the offsets the player has set (what the view shows once no scene has it eased out).
+	 */
+	struct FViewState
+	{
+		/** "field", "world map", or "" where neither runs (a battle, the arena, a movie, the boot). */
+		std::string Program;
+		bool bShown = false;
+		float Zoom = 1.0f;
+		float Tilt = 0.0f;
+		float Turn = 0.0f;
+		bool bGameView = true;
+		/** How much of the player's offsets shows (the field: 0 while a scene has them eased out, 1 in the player's hands). */
+		float Weight = 1.0f;
+		float SetZoom = 1.0f;
+		float SetTilt = 0.0f;
+		float SetTurn = 0.0f;
 	};
 
 	/** What a frame says about itself, for checks and the window title. */
@@ -554,6 +586,8 @@ namespace Xeno
 		/** What SetPack took from the release's one zip (FImpl::TakePackParts): the whole frames' root, the ground's roots
 		 *  (';'), the world map ground's root; empty where it took none (a variable set, or the zip has no such part). */
 		std::array<std::string, 3> PackPartRoots() const;
+		/** A text of the whole frames the pack zip holds (xhd_frames/<name>: index.txt); empty when they are not from the pack. */
+		std::string PackFramesText(const std::string& Name) const;
 		/**
 		 * A small whole-frames archive laid over the pack's (tools/frames_fix.py, 10.12.2026; main.gd: the release's
 		 * data/frames_fix.zip, read after the pack): tools/pack_frames.py's format 1 without tables, its signatures
@@ -578,6 +612,13 @@ namespace Xeno
 		bool TexelsCutOut(uint32_t View, int U0, int V0, int U1, int V1);
 		/** What PageImage builds from, taken now (on the game's thread); BuildPage builds it anywhere, from that alone. */
 		FPageJob PageJob(const std::string& Key) const;
+		/**
+		 * Counts one more state of this page's view built in the scene; whether there have been more than PageStatesKeptWhole:
+		 * a surface whose texels the map moves every frame, each state a picture of its own (5.6 MB; map 378 held 2.9 GB of
+		 * them, 25.12.2026, DEBUG.md 20). Such a page is kept compressed, a quarter of the memory.
+		 */
+		bool PageChangesOften(const std::string& Key);
+		static constexpr int PageStatesKeptWhole = 16;
 		static std::vector<uint8_t> BuildPage(const FPageJob& Job, const FReadPicture& Reader, int& Size);
 		/**
 		 * Which texels of a pack picture (a surface's texture) blend where a semi-transparent primitive drawn from it blends:
@@ -603,6 +644,13 @@ namespace Xeno
 		void ForgetReadyPages();
 		/** The pictures asked for since the last call and not ready: "page:" keys and pack picture paths. */
 		std::vector<std::string> TakeWantedTextures();
+		/**
+		 * The pictures asked for ahead of need since the last call (a whole frame's group-mates), in the order asked; the
+		 * display loads them a few at a time beside the wanted ones, so a frame's own picture never waits behind them.
+		 */
+		std::vector<std::string> TakePrefetchTextures();
+		/** Whether VRAM still holds the state a "page:" key names: one asked for ahead of need may wait past a change. */
+		bool PageCurrent(const std::string& Key);
 		/** A new game entering field map Number (Weltall's numbering: our disc file = 606 + 2 * Number). */
 		std::string EnterField(int Number);
 		/** The game as it stands (a state loaded, its story) entering field map Number, for sweeps from a point of the story. */
@@ -652,8 +700,23 @@ namespace Xeno
 		 * forgotten. When the state cannot be entered, the console powers on from the start, as Weltall's does. An error, or empty.
 		 */
 		std::string LoadState(const std::string& Path);
-		/** One frame of the game with the buttons (FPadState bits, 1 = held) held through its vertical blanks. */
-		std::string Step(uint16_t Buttons, uint8_t StickX, uint8_t StickY, bool bAnalog);
+		/**
+		 * One frame of the game with the buttons (FPadState bits, 1 = held) held through its vertical blanks. The left stick
+		 * as a DualShock in analog mode reports it (StickX, StickY: 0 left / top .. 0x80 centre .. 0xFF right / bottom;
+		 * bAnalog: the game is told the pad is one), and StickButtons the directions among Buttons only the stick holds:
+		 * where every direction held is the stick's, the field and the world map walk by its heading and push (Weltall's
+		 * analog movement, FControlBindings::bAnalogMovement, on by default), else by the directions.
+		 */
+		std::string Step(uint16_t Buttons, uint8_t StickX, uint8_t StickY, bool bAnalog, uint16_t StickButtons = 0);
+		/**
+		 * The player's view input for the running field or world map, as Weltall's game screen passes the mouse's and the
+		 * right stick's (GameLoopScreen.cpp, AddViewInput): Turn and Tilt in degrees, Zoom in halvings of the distance
+		 * (positive nearer), bReset back to the player's starting framing. Applied at the next frame; the core leaves it
+		 * out in a menu, a movie, a scene that has the camera. An error where neither runs.
+		 */
+		std::string AddViewInput(float Turn, float Tilt, float Zoom, bool bReset);
+		/** The view of the running field or world map as its last frame showed it. */
+		FViewState ViewState() const;
 
 		/**
 		 * F6: the state a frame report goes back to. With Every > 0 the game's state is taken at a quiet moment (where F5

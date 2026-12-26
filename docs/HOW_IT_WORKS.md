@@ -165,6 +165,11 @@ The archive (`tools/pack_frames.py`, format 1): a stored zip; `p/<hash>.webp` lo
 nearest table colour (squared RGB distance, the first on a tie), clamped to 0..255; alpha 0 stays (0, 0, 0, 0). The bridge
 reads the WebP and recolours it on a worker thread (`RecolourWholeFrame`); a picture is one texture per (picture, table).
 
+Since 2.0 a line of `index.txt` may end with the name of its figure's group: a figure drawn has all its pictures loaded
+and kept, so none of the old pieces show as it starts to move. `parts.txt` finds a frame by its parts alone, when the game
+turns them or moves them apart (Deathblows, throws): `<parts key> <picture> <x0> <y0> <x1> <y1> <group> <parts>` and per part
+`<hash> <x0> <y0> <x1> <y1> <flip>`. The shell reads the groups through the bridge (`pack_frames_text`).
+
 ## The ground drawn whole (1.9)
 
 The pack upscaled each texture upload alone, so tiles show their borders on the floors. `XENO_GROUND_DUMP` writes a

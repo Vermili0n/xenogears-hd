@@ -16,3 +16,5 @@ window/size/viewport_height=720
 
 renderer/rendering_method="forward_plus"
 textures/default_filters/anisotropic_filtering_level=4
+; The compressor on the video card takes every background slot of the engine and waits for good while a mesh is freed (F6, 25.12.2026).
+textures/vram_compression/compress_with_gpu=false

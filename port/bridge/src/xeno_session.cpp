@@ -556,11 +556,39 @@ namespace Xeno
 			bool bMirror = false;
 			/** Its folder's number (FWholeFrames::Groups): a hero's pictures are asked for together. */
 			int Group = 0;
+			/** Bobs smoothly between its frames' heights (FImpl::GlideOf). */
+			bool bGlides = false;
+		};
+
+		/**
+		 * A whole frame with its parts (13.12.2026, tools/frames_trial.py parts.txt): each part's texels whichever way
+		 * flipped (PartCanonHash), its rectangle in the sprite's own pixels as the picture shows it, and the flip of its
+		 * facing texels that gives the hash. A sprite the game shows moved, or with parts turned or apart (a deathblow's
+		 * spin: Rico's showed the old pack's pieces), has no signature in the index and is found by its parts alone.
+		 */
+		struct FPartsFrame
+		{
+			struct FPart
+			{
+				uint64 Hash = 0;
+				int X0 = 0, Y0 = 0, X1 = 0, Y1 = 0, Flip = 0;
+				float MiddleX = 0.0f, MiddleY = 0.0f;	// bPosed: where the part's middle comes after its turn
+			};
+			FWholeFrame Whole;
+			std::vector<FPart> Parts;
+			/**
+			 * The picture shows the frame as the game does, its turned parts turned (16.12.2026: Rico's throws turn nearly all of
+			 * him, and his pictures were cut into parts with straight edges and turned piece by piece). Such a picture is never
+			 * cut: it is laid whole by its parts' middles (PlacePosedFrame).
+			 */
+			bool bPosed = false;
 		};
 
 		struct FWholeFrames
 		{
 			std::unordered_map<uint64, FWholeFrame> Frames;
+			/** The frames by their parts' hashes alone (PartsKey): several where frames share their parts. */
+			std::unordered_map<uint64, std::vector<FPartsFrame>> ByParts;
 			/** Each folder's pictures, each once. */
 			std::vector<std::vector<std::string>> Groups;
 
@@ -685,6 +713,13 @@ namespace Xeno
 					}
 				}
 				std::size_t Read = 0;
+				// A line's optional ninth field names its group (tools/frames_trial.py: a hero's set, as 2709_3): a frame
+				// found asks for its group-mates ahead of need (AskLater), so an animation's next frames are loaded before
+				// they show (13.12.2026: the first battle's dash showed the old pack's pieces while its pictures loaded).
+				// Lines without one share the archive's own group, which asks for nothing.
+				const int Plain = static_cast<int>(Groups.size());
+				Groups.emplace_back();
+				std::unordered_map<std::string, int> Named;
 				if (Zip->Read(Inner + "index.txt", Text))
 				{
 					std::istringstream Lines(std::string(Text.begin(), Text.end()));
@@ -708,7 +743,24 @@ namespace Xeno
 							}
 							Frame.Picture = Archive + "/" + Base;
 							Frame.bMirror = Mirror != 0;
-							Frame.Group = static_cast<int>(Groups.size());
+							Frame.Group = Plain;
+							std::string GroupName;
+							if (Fields >> GroupName && !GroupName.empty())
+							{
+								// The hanging signs of maps 509, 510, 519 and 526: one drawing at eight heights.
+								Frame.bGlides = GroupName == "m_sign";
+								const auto [At, bNew] = Named.try_emplace(GroupName, static_cast<int>(Groups.size()));
+								if (bNew)
+								{
+									Groups.emplace_back();
+								}
+								Frame.Group = At->second;
+								std::vector<std::string>& Members = Groups[static_cast<std::size_t>(At->second)];
+								if (std::find(Members.begin(), Members.end(), Frame.Picture) == Members.end())
+								{
+									Members.push_back(Frame.Picture);
+								}
+							}
 							// Laid over (SetFramesFix): its signatures win over those read before.
 							if (bOver)
 							{
@@ -722,11 +774,150 @@ namespace Xeno
 						}
 					}
 				}
-				Groups.emplace_back();
-				std::fprintf(stderr, "whole frames: archive %s: %zu signatures, %zu tables\n", Archive.c_str(), Read, WholeFrameTables().size());
+				// parts.txt (tools/frames_trial.py): a frame a line - its parts' key, its picture and rectangle, its group, its
+				// parts (FPartsFrame).
+				std::size_t ByPartsRead = 0;
+				if (Zip->Read(Inner + "parts.txt", Text))
+				{
+					std::istringstream Lines(std::string(Text.begin(), Text.end()));
+					for (std::string Line; std::getline(Lines, Line);)
+					{
+						if (Line.empty() || Line[0] == '#')
+						{
+							continue;
+						}
+						std::istringstream Fields(Line);
+						std::string Key, Name, GroupName;
+						FPartsFrame Frame;
+						int Count = 0;
+						if (!(Fields >> Key >> Name >> Frame.Whole.X0 >> Frame.Whole.Y0 >> Frame.Whole.X1 >> Frame.Whole.Y1 >> GroupName >> Count) || Count <= 0 || Count > 256)
+						{
+							continue;
+						}
+						Frame.Whole.Picture = Archive + "/" + (Inner.empty() ? Name.substr(Name.find_last_of('/') + 1) : Name);
+						const auto Group = Named.find(GroupName);
+						Frame.Whole.Group = Group != Named.end() ? Group->second : Plain;
+						Frame.Parts.resize(static_cast<std::size_t>(Count));
+						for (FPartsFrame::FPart& Part : Frame.Parts)
+						{
+							std::string Hash;
+							Fields >> Hash >> Part.X0 >> Part.Y0 >> Part.X1 >> Part.Y1 >> Part.Flip;
+							Part.Hash = std::strtoull(Hash.c_str(), nullptr, 16);
+						}
+						const bool bRead = static_cast<bool>(Fields);
+						std::string Posed;
+						if (bRead && Fields >> Posed && Posed == "posed")
+						{
+							for (FPartsFrame::FPart& Part : Frame.Parts)
+							{
+								Fields >> Part.MiddleX >> Part.MiddleY;
+							}
+							Frame.bPosed = static_cast<bool>(Fields);
+						}
+						if (bRead && Frame.Whole.X1 > Frame.Whole.X0 && Frame.Whole.Y1 > Frame.Whole.Y0)
+						{
+							ByParts[std::strtoull(Key.c_str(), nullptr, 16)].push_back(std::move(Frame));
+							++ByPartsRead;
+						}
+					}
+				}
+				std::fprintf(stderr, "whole frames: archive %s: %zu signatures, %zu groups, %zu tables, %zu frames by parts\n", Archive.c_str(), Read, Named.size(),
+					WholeFrameTables().size(), ByPartsRead);
 			}
 		};
 		FWholeFrames WholeFrames;
+
+		using FOwn = std::array<std::array<float, 2>, 4>;
+
+		/**
+		 * Each part's corners in the sprite's own space, as the recorder takes them (RecordSpriteFrame): as they are under
+		 * the first part's matrix; a part of another anchor group (its own matrix: turned, moved) through its matrix and
+		 * back through the first's, to the recorder's hundredths. False when that cannot be done (the first's matrix flat).
+		 */
+		bool SpriteOwnCorners(const std::vector<const FSpriteQuad*>& Parts, std::vector<FOwn>& Owns)
+		{
+			Owns.assign(Parts.size(), FOwn{});
+			if (Parts.empty())
+			{
+				return false;
+			}
+			const FGteMatrix& Base = Parts.front()->Matrix;
+			const float A = Base.M[0][0], B = Base.M[0][1], C = Base.M[1][0], D = Base.M[1][1];
+			const float Det = A * D - B * C;
+			for (std::size_t Number = 0; Number < Parts.size(); ++Number)
+			{
+				const FSpriteQuad& Quad = *Parts[Number];
+				const bool bOwnMatrix = Quad.Matrix.M != Base.M || Quad.Matrix.T != Base.T;
+				if (bOwnMatrix && std::abs(Det) <= 1.0f)
+				{
+					return false;
+				}
+				for (std::size_t Corner = 0; Corner < 4; ++Corner)
+				{
+					std::array<float, 2> Own{static_cast<float>(Quad.Corners[Corner][0]), static_cast<float>(Quad.Corners[Corner][1])};
+					if (bOwnMatrix)
+					{
+						const std::array<float, 3> At = ViewPoint(Quad.Matrix, Quad.Corners[Corner]);
+						const float X = (At[0] - static_cast<float>(Base.T[0])) * static_cast<float>(FGteMatrix::One);
+						const float Y = (At[1] - static_cast<float>(Base.T[1])) * static_cast<float>(FGteMatrix::One);
+						Own = {std::nearbyint((D * X - B * Y) / Det * 100.0f) / 100.0f, std::nearbyint((A * Y - C * X) / Det * 100.0f) / 100.0f};
+					}
+					Owns[Number][Corner] = Own;
+				}
+			}
+			return true;
+		}
+
+		/**
+		 * A part's texels whichever way it is flipped (13.12.2026): the least of the hashes of its four flips, each as
+		 * WholeFrameSignature hashes a part (its size, then its texels, a transparent one all zeros). Flip: the flip of
+		 * the texels as they lie in VRAM that gives it (bit 0 across, bit 1 down). tools/frames_trial.py part_canon.
+		 */
+		uint64 PartCanonHash(const FVram& Vram, const FSpriteQuad& Quad, int& Flip)
+		{
+			const FTexturePage Page = FTexturePage::FromPortAttribute(Quad.TexturePage);
+			const FClutPosition Clut = FClutPosition::FromPortAttribute(Quad.Clut);
+			const int FirstU = std::min<int>(Quad.U0, Quad.U1), FirstV = std::min<int>(Quad.V0, Quad.V1);
+			const int Wide = std::max(1, std::abs(Quad.U1 - Quad.U0)), High = std::max(1, std::abs(Quad.V1 - Quad.V0));
+			const int32 Size[2] = {Wide, High};
+			std::vector<uint8> Rgba(static_cast<std::size_t>(Wide * High * 4), 0), Flipped(static_cast<std::size_t>(Wide * High * 4));
+			for (int Row = 0; Row < High; ++Row)
+			{
+				for (int Column = 0; Column < Wide; ++Column)
+				{
+					const uint16 Colour = TexelColor(Vram, Page, Clut, FirstU + Column, FirstV + Row);
+					if (Colour == 0)
+					{
+						continue;
+					}
+					uint8* At = &Rgba[static_cast<std::size_t>((Row * Wide + Column) * 4)];
+					At[0] = static_cast<uint8>((Colour & 31) * 255 / 31);
+					At[1] = static_cast<uint8>((Colour >> 5 & 31) * 255 / 31);
+					At[2] = static_cast<uint8>((Colour >> 10 & 31) * 255 / 31);
+					At[3] = 255;
+				}
+			}
+			uint64 Least = 0;
+			Flip = 0;
+			for (int Way = 0; Way < 4; ++Way)
+			{
+				for (int Row = 0; Row < High; ++Row)
+				{
+					for (int Column = 0; Column < Wide; ++Column)
+					{
+						std::memcpy(&Flipped[static_cast<std::size_t>((((Way & 2) != 0 ? High - 1 - Row : Row) * Wide + ((Way & 1) != 0 ? Wide - 1 - Column : Column)) * 4)],
+							&Rgba[static_cast<std::size_t>((Row * Wide + Column) * 4)], 4);
+					}
+				}
+				const uint64 Hash = Fnv64(Flipped.data(), Flipped.size(), Fnv64(Size, sizeof(Size)));
+				if (Way == 0 || Hash < Least)
+				{
+					Least = Hash;
+					Flip = Way;
+				}
+			}
+			return Least;
+		}
 
 		/**
 		 * A sprite frame's signature (tools/whole_frames.py's signature): its parts as they show, order aside - each one's
@@ -742,19 +933,97 @@ namespace Xeno
 			Items.reserve(Parts.size());
 			Unit = 0.0f;
 			std::vector<uint8> Rgba;
-			for (const FSpriteQuad* Part : Parts)
+			// A part turned in the sprite's plane (its corners 0-1 not level or 0-2 not upright: Fei's dash, an arm and a leg
+			// at an angle, 13.12.2026) is kept apart: the unit is the level parts' (their pixels' units), and a turned part
+			// counts by its corners 0 and 3 in those pixels, its corners 1 and 2 and its texels as they lie (no flip)
+			// (tools/whole_frames.py record_signature). A frame of level parts only keeps the signature it always had.
+			// Each part's corners in the sprite's own space, as the recorder takes them (RecordSpriteFrame): as they are under
+			// the first part's matrix; a part of another anchor group (its own matrix: turned, moved) through its matrix and
+			// back through the first's, to the recorder's hundredths.
+			std::vector<FOwn> Owns;
+			if (!SpriteOwnCorners(Parts, Owns))
 			{
-				const FSpriteQuad& Quad = *Part;
-				if (Quad.Matrix.M != Parts.front()->Matrix.M || Quad.Matrix.T != Parts.front()->Matrix.T)
+				return 0;
+			}
+			const auto IsTurned = [](const FOwn& Own) { return Own[1][1] != Own[0][1] || Own[2][0] != Own[0][0]; };
+			bool bAnyTurned = false;
+			for (const FOwn& Own : Owns)
+			{
+				bAnyTurned = bAnyTurned || IsTurned(Own);
+			}
+			float LevelUnit = 0.0f;
+			if (bAnyTurned)
+			{
+				for (std::size_t Number = 0; Number < Parts.size(); ++Number)
+				{
+					const FSpriteQuad& Quad = *Parts[Number];
+					const int Wide = std::max(1, std::abs(Quad.U1 - Quad.U0));
+					if (!IsTurned(Owns[Number]) && Owns[Number][1][0] != Owns[Number][0][0])
+					{
+						LevelUnit = std::abs(Owns[Number][1][0] - Owns[Number][0][0]) / static_cast<float>(Wide);
+						break;
+					}
+				}
+				if (LevelUnit <= 0.0f)
 				{
 					return 0;
+				}
+			}
+			for (std::size_t Number = 0; Number < Parts.size(); ++Number)
+			{
+				const FSpriteQuad& Quad = *Parts[Number];
+				const FOwn& Own = Owns[Number];
+				if (bAnyTurned && IsTurned(Own))
+				{
+					const FTexturePage Page = FTexturePage::FromPortAttribute(Quad.TexturePage);
+					const FClutPosition Clut = FClutPosition::FromPortAttribute(Quad.Clut);
+					const int FirstU = std::min<int>(Quad.U0, Quad.U1), FirstV = std::min<int>(Quad.V0, Quad.V1);
+					const int Wide = std::max(1, std::abs(Quad.U1 - Quad.U0)), High = std::max(1, std::abs(Quad.V1 - Quad.V0));
+					const int32 Size[2] = {Wide, High};
+					Rgba.assign(static_cast<std::size_t>(Wide * High * 4), 0);
+					for (int Row = 0; Row < High; ++Row)
+					{
+						for (int Column = 0; Column < Wide; ++Column)
+						{
+							const uint16 Colour = TexelColor(Vram, Page, Clut, FirstU + Column, FirstV + Row);
+							if (Colour == 0)
+							{
+								continue;
+							}
+							uint8* At = &Rgba[static_cast<std::size_t>((Row * Wide + Column) * 4)];
+							At[0] = static_cast<uint8>((Colour & 31) * 255 / 31);
+							At[1] = static_cast<uint8>((Colour >> 5 & 31) * 255 / 31);
+							At[2] = static_cast<uint8>((Colour >> 10 & 31) * 255 / 31);
+							At[3] = 255;
+						}
+					}
+					const auto Pixel = [LevelUnit](float Value) { return static_cast<int32>(std::nearbyint(Value / LevelUnit)); };
+					const int32 Turn[4] = {Pixel(Own[1][0]), Pixel(Own[1][1]), Pixel(Own[2][0]), Pixel(Own[2][1])};
+					const uint64 Texels = Fnv64(Turn, sizeof(Turn), Fnv64(Rgba.data(), Rgba.size(), Fnv64(Size, sizeof(Size))));
+					Items.emplace_back(Pixel(Own[0][0]), Pixel(Own[0][1]), Pixel(Own[3][0]), Pixel(Own[3][1]), Texels);
+					continue;
+				}
+				float MinX = 1e9f, MinY = 1e9f, MaxX = -1e9f, MaxY = -1e9f;
+				for (const auto& Corner : Own)
+				{
+					MinX = std::min(MinX, Corner[0]);
+					MaxX = std::max(MaxX, Corner[0]);
+					MinY = std::min(MinY, Corner[1]);
+					MaxY = std::max(MaxY, Corner[1]);
+				}
+				if (MaxX <= MinX || MaxY <= MinY)
+				{
+					// A piece with no area (all four corners on one line or point: a few of Bart's field frames have
+					// three such) shows nothing; it is left out of the signature, as tools/whole_frames.py leaves it
+					// out (12.12.2026). Before, such a frame had no signature and was always drawn in pieces.
+					continue;
 				}
 				const FTexturePage Page = FTexturePage::FromPortAttribute(Quad.TexturePage);
 				const FClutPosition Clut = FClutPosition::FromPortAttribute(Quad.Clut);
 				const int FirstU = std::min<int>(Quad.U0, Quad.U1), FirstV = std::min<int>(Quad.V0, Quad.V1);
 				const int Wide = std::max(1, std::abs(Quad.U1 - Quad.U0)), High = std::max(1, std::abs(Quad.V1 - Quad.V0));
-				const bool bFlipX = (Quad.Corners[1][0] - Quad.Corners[0][0]) * (Quad.U1 - Quad.U0) < 0;
-				const bool bFlipY = (Quad.Corners[2][1] - Quad.Corners[0][1]) * (Quad.V1 - Quad.V0) < 0;
+				const bool bFlipX = (Own[1][0] - Own[0][0]) * static_cast<float>(Quad.U1 - Quad.U0) < 0.0f;
+				const bool bFlipY = (Own[2][1] - Own[0][1]) * static_cast<float>(Quad.V1 - Quad.V0) < 0.0f;
 				const int32 Size[2] = {Wide, High};
 				Rgba.assign(static_cast<std::size_t>(Wide * High * 4), 0);
 				for (int Row = 0; Row < High; ++Row)
@@ -774,23 +1043,23 @@ namespace Xeno
 					}
 				}
 				const uint64 Texels = Fnv64(Rgba.data(), Rgba.size(), Fnv64(Size, sizeof(Size)));
-				float MinX = 1e9f, MinY = 1e9f, MaxX = -1e9f, MaxY = -1e9f;
-				for (const FGteVector& Corner : Quad.Corners)
-				{
-					MinX = std::min(MinX, static_cast<float>(Corner[0]));
-					MaxX = std::max(MaxX, static_cast<float>(Corner[0]));
-					MinY = std::min(MinY, static_cast<float>(Corner[1]));
-					MaxY = std::max(MaxY, static_cast<float>(Corner[1]));
-				}
 				const float PartUnit = (MaxX - MinX) / static_cast<float>(Wide);
 				if (PartUnit <= 0.0f || (Unit > 0.0f && std::abs(PartUnit - Unit) > Unit * 0.02f))
 				{
 					return 0;
 				}
 				Unit = Unit > 0.0f ? Unit : PartUnit;
+				if (bAnyTurned && std::abs(PartUnit - LevelUnit) > LevelUnit * 0.02f)
+				{
+					return 0;
+				}
 				// Python's round (half to even), as the default rounding mode's nearbyint.
 				Items.emplace_back(static_cast<int32>(std::nearbyint(MinX / PartUnit)), static_cast<int32>(std::nearbyint(MinY / PartUnit)),
 					static_cast<int32>(std::nearbyint(MaxX / PartUnit)), static_cast<int32>(std::nearbyint(MaxY / PartUnit)), Texels);
+			}
+			if (Items.empty())
+			{
+				return 0;
 			}
 			std::sort(Items.begin(), Items.end());
 			std::vector<uint8> Data;
@@ -1710,10 +1979,52 @@ namespace Xeno
 		int SpritePieces = 0, SpriteHd = 0, SpritePartial = 0, SpriteVram = 0, SpriteNoUpload = 0, SpriteAllInPack = 0, SpriteSplitGaps = 0, WholeFramesDrawn = 0;
 		/** The whole frames' folders (FWholeFrames::Groups) whose pictures were asked for. */
 		std::unordered_set<int> WholeGroupsAsked;
+		/**
+		 * The showcase (cheat "showcase:<signature>:<signature>...", 21.12.2026; a debug aid): whole frames stood in rows in the
+		 * field's world, to the right of where the party's leader stood when it was asked for and behind, each drawn as the
+		 * leader's own picture is (his matrix's turn and scale, his units per pixel, his colour): the redrawn people beside him.
+		 * Base, Step and Row are world places; Matrix and the rest are the leader's as last seen.
+		 */
+		struct FShowcase
+		{
+			std::vector<uint64> Signatures;
+			bool bPlace = false, bPlaced = false, bSeen = false;
+			std::array<float, 3> Base{}, Step{}, Row{};
+			FGteMatrix Matrix;
+			float Unit = 0.0f, Z = 0.0f;
+			uint32 ColorCode = 0;
+			uint16 TexturePage = 0, Clut = 0;
+		} Showcase;
 		/** A battle frame's sprite drawers' whole frames (FindBattleWholeFrames): the picture, the parts' units per pixel, drawn yet. */
 		std::vector<const FWholeFrame*> BattleWholeFrame;
 		std::vector<float> BattleWholeFrameUnit;
+		/**
+		 * Per drawer: where a posed frame's picture lies (PlacePosedFrame): the view space of a point of the sprite's own pixels,
+		 * a row a view axis - the step along X, along Y, and the place of (0, 0). bLaid false: drawn by its rectangle as ever.
+		 */
+		struct FPosedPlace
+		{
+			std::array<std::array<float, 3>, 3> Rows{};
+			bool bLaid = false;
+		};
+		std::vector<FPosedPlace> BattlePosedPlace;
+		/** Per drawer: the part through whose matrix the whole picture is drawn when it is not the first one's (FindBattlePartsFrame). */
+		std::vector<const FSpriteQuad*> BattleWholeFrameAnchor;
+		/** Per drawer: drawn whole with its parts' half-transparency (a dash's afterimages), its blend; Opaque otherwise. */
+		std::vector<EBlend> BattleWholeFrameBlend;
 		std::vector<char> BattleWholeFrameDrawn;
+		/**
+		 * A battle frame's sprite drawers found by their parts alone (FindBattlePartsFrame, 13.12.2026). One the game only
+		 * moved is a whole frame of its own here, its rectangle moved (BattleMovedFrames; BattleWholeFrame points at it).
+		 * One with parts turned or apart has each part drawn from the frame's picture: per drawer its frame
+		 * (BattlePartsFrame), per quad of the frame's list its corners in the picture (BattlePartUv, BattlePartHas).
+		 */
+		std::vector<FWholeFrame> BattleMovedFrames;
+		std::vector<const FPartsFrame*> BattlePartsFrame;
+		std::vector<std::array<float, 8>> BattlePartUv;
+		std::vector<char> BattlePartHas;
+		/** Signatures of sprites no frame's parts match (a monster's, an effect's): not looked up by parts again. */
+		std::unordered_set<uint64> PartsMisses;
 		int ScreenTextured = 0, ScreenHd = 0, ScreenNoUpload = 0, ScreenAllInPack = 0;
 		/** Sprite pieces and 2D primitives drawn from VRAM (in whole or in part) because their picture is not loaded yet. */
 		int SpriteWaiting = 0, ScreenWaiting = 0;
@@ -1921,6 +2232,52 @@ namespace Xeno
 				File += ", playing another file's animation";
 			}
 			return Who + ", " + File + ", frame " + std::to_string(Sprite->Frame) + " (layout frame " + std::to_string(static_cast<int>(Sprite->Frame) - 1) + ")";
+		}
+
+		/**
+		 * A sprite the field cuts at its wading line (24.12.2026: Fei and Citan in the dark hold, map 60; their whole frames
+		 * were passed over and they came in the pack's old pieces): Full takes all its parts uncut, placed as the cut drawing
+		 * places them (without the anchor groups), and Line the line in the sprite's own units. False when the pieces drawn
+		 * (Cut) are not this sprite's parts cut at that line: another sprite stands in for it, or it has changed since.
+		 */
+		static bool WadingParts(const FFieldProgram& Field, const FFieldCharacterView& View, const std::vector<const FSpriteQuad*>& Cut,
+			std::vector<FSpriteQuad>& Full, float& Line)
+		{
+			const int32 Actor = static_cast<int32>(View.BlendKey >> 3);
+			const FSprite* Sprite = Field.Runtime().Sprites().SpriteOf(Actor);
+			const FEventActorState* State = Field.Runtime().Context().StateOf(Actor);
+			if (Sprite == nullptr || State == nullptr || Cut.empty())
+			{
+				return false;
+			}
+			// A line far below every part cuts nothing.
+			constexpr int32 FarLine = 1024;
+			Full.clear();
+			DrawSpritePartsClipped(*Sprite, Cut.front()->Matrix, Cut.front()->OtIndex, ESpriteClip::KeepAbove, FarLine, Full);
+			std::vector<FSpriteQuad> Again;
+			DrawSpritePartsClipped(*Sprite, Cut.front()->Matrix, Cut.front()->OtIndex, View.Clip, State->DrawSize, Again);
+			if (Again.size() != Cut.size())
+			{
+				return false;
+			}
+			for (std::size_t Number = 0; Number < Cut.size(); ++Number)
+			{
+				const FSpriteQuad& Is = *Cut[Number];
+				const FSpriteQuad& Made = Again[Number];
+				if (Is.U0 != Made.U0 || Is.U1 != Made.U1 || Is.V0 != Made.V0 || Is.V1 != Made.V1 || Is.TexturePage != Made.TexturePage || Is.Clut != Made.Clut)
+				{
+					return false;
+				}
+				for (std::size_t Corner = 0; Corner < 4; ++Corner)
+				{
+					if (Is.Corners[Corner][0] != Made.Corners[Corner][0] || Is.Corners[Corner][1] != Made.Corners[Corner][1])
+					{
+						return false;
+					}
+				}
+			}
+			Line = static_cast<float>(static_cast<int32>(State->DrawSize) << Sprite->SizeShift());
+			return true;
 		}
 
 		/** XENO_WITHOUT_T8=1: draws as before the fixes of 13.11 (caption rows, window frames, pictures short of a piece), for comparisons. */
@@ -2341,13 +2698,47 @@ namespace Xeno
 		 * movie followed, the display's pictures of the screen and the VRAM patched with them. The next frame of the new
 		 * game is a new scene (SceneKey), so its pages are built again.
 		 */
+		/** A gliding figure as last shown: its picture, the height shown and the tick of it. */
+		struct FGlide
+		{
+			std::string Picture;
+			float Shown = 0.0f;
+			int64_t Tick = 0;
+		};
+		std::unordered_map<uint32, FGlide> Glides;
+
+		/**
+		 * How far below its frame's own height a bobbing figure shows, in its own pixels. The sign over the road (map 509,
+		 * 25.12.2026) steps one pixel every second tick, between the ticks the camera moves in, and seemed to tremble; it
+		 * goes half a pixel every tick instead, never more than a pixel behind its frame.
+		 */
+		float GlideOf(uint32 Key, const FWholeFrame& Picture, int64_t Tick)
+		{
+			constexpr float PerTick = 0.5f, Farthest = 1.5f;
+			const float Own = static_cast<float>(Picture.Y0);
+			const auto [At, bNew] = Glides.try_emplace(Key, FGlide{Picture.Picture, Own, Tick});
+			FGlide& Its = At->second;
+			const int64_t Passed = Tick - Its.Tick;
+			if (bNew || Its.Picture != Picture.Picture || Passed < 0 || Passed > 4 || std::abs(Own - Its.Shown) > Farthest)
+			{
+				Its = {Picture.Picture, Own, Tick};
+				return 0.0f;
+			}
+			const float Step = PerTick * static_cast<float>(Passed);
+			Its.Shown += std::clamp(Own - Its.Shown, -Step, Step);
+			Its.Tick = Tick;
+			return Its.Shown - Own;
+		}
+
 		void ForgetGame()
 		{
+			Glides.clear();
 			ForgetScenery();
 			FrameHits.clear();
 			SceneKey = -1;
 			ResetScreens();
 			ScreenPictures.clear();
+			PictureGivenAt.clear();
 			PatchedVram.clear();
 			PatchedStamp = 0;
 			// Another game: F6's state to go back to was the old one's.
@@ -3878,6 +4269,12 @@ namespace Xeno
 			// The page's picture of the pictures laid in now: each state its own (an animated palette's may change them).
 			char Key[32];
 			std::snprintf(Key, sizeof(Key), "page:%08x-%08x", PageView, bPictures ? PageState(Vram, PageView) : 0u);
+			// XENO_TRACE_PAGES=1 (checks): a line when a model's page with pictures is first drawn, with the build's number.
+			static const bool bTracePages = std::getenv("XENO_TRACE_PAGES") != nullptr;
+			if (static std::unordered_set<std::string> Traced; bTracePages && bPictures && Traced.insert(Key).second)
+			{
+				std::fprintf(stderr, "page first drawn: build %d scene %d %s page %d,%d clut %d,%d\n", TracedBuilds, SceneGeneration, Key, Page.X, Page.Y, Clut.X, Clut.Y);
+			}
 			// XENO_DUMP_OBJECTS=1 (checks): each scenery/object polygon drawn onto the 2D layer (a battle's links over its fade
 			// or HUD): its page, CLUT, texels, whether the page has pictures, and each upload under its texels with its name.
 			static const bool bDumpObjects = std::getenv("XENO_DUMP_OBJECTS") != nullptr;
@@ -4273,8 +4670,20 @@ namespace Xeno
 		int SceneGeneration = 0;
 		int64 SceneKey = -1;
 
+		int TracedBuilds = 0;
 		void FollowScene()
 		{
+			++TracedBuilds;
+			if (static const char* Watched = std::getenv("XENO_TRACE_VIEW"); Watched != nullptr && SceneVram() != nullptr)
+			{
+				static uint32 Last = 0;
+				PageStates.clear();
+				if (const uint32 Now = PageState(*SceneVram(), static_cast<uint32>(std::strtoul(Watched, nullptr, 16))); Now != Last)
+				{
+					std::fprintf(stderr, "watched page: build %d scene %d state %08x\n", TracedBuilds, SceneGeneration, Now);
+					Last = Now;
+				}
+			}
 			int64 Key = -1;
 			if (Loop)
 			{
@@ -4417,11 +4826,20 @@ namespace Xeno
 		 * per pixel. XENO_WHOLE_LOG=1: each lookup on stderr, Who saying whose.
 		 */
 		template <typename FWho>
-		const FWholeFrame* FindWholeFrame(const FVram& Vram, const std::vector<const FSpriteQuad*>& Parts, float& Unit, FWho Who)
+		const FWholeFrame* FindWholeFrame(const FVram& Vram, const std::vector<const FSpriteQuad*>& Parts, float& Unit, FWho Who, uint64* OutSignature = nullptr,
+			bool* bOutFound = nullptr)
 		{
 			const uint64 Signature = WholeFrameSignature(Vram, Parts, Unit);
 			const auto Found = Signature != 0 ? WholeFrames.Frames.find(Signature) : WholeFrames.Frames.end();
 			const bool bFound = Found != WholeFrames.Frames.end();
+			if (OutSignature != nullptr)
+			{
+				*OutSignature = Signature;
+			}
+			if (bOutFound != nullptr)
+			{
+				*bOutFound = bFound;
+			}
 			if (bFound && RecolourGuideOn() && Found->second.Picture.find("-t") != std::string::npos)
 			{
 				// A recoloured picture's guide, before its first ask (the loader reads it as it recolours).
@@ -4438,14 +4856,15 @@ namespace Xeno
 					}
 				}
 			}
+			// The frame's own picture is asked for now; its group's after it, as the display has room (AskLater).
+			const bool bReady = bFound && IsReady(Found->second.Picture);
 			if (bFound && WholeGroupsAsked.insert(Found->second.Group).second)
 			{
 				for (const std::string& Picture : WholeFrames.Groups[static_cast<std::size_t>(Found->second.Group)])
 				{
-					IsReady(Picture);
+					AskLater(Picture);
 				}
 			}
-			const bool bReady = bFound && IsReady(Found->second.Picture);
 			static const bool bLog = std::getenv("XENO_WHOLE_LOG") != nullptr;
 			if (bLog)
 			{
@@ -4455,20 +4874,578 @@ namespace Xeno
 			return bReady ? &Found->second : nullptr;
 		}
 
+		/**
+		 * The flat map from a frame's own pixels to view space that lays its parts' middles (Drawn) nearest to where the game has
+		 * them (Seen), by least squares; a mirrored sprite comes out as a map that mirrors. Off: the mean distance left, in the
+		 * sprite's pixels. False when the middles lie on one line or the map would squash the picture.
+		 */
+		static bool PlacePosedFrame(const std::vector<std::array<float, 3>>& Seen, const std::vector<std::array<float, 2>>& Drawn, FPosedPlace& Place, float& Off)
+		{
+			const double Count = static_cast<double>(Seen.size());
+			if (Seen.size() < 3 || Drawn.size() != Seen.size())
+			{
+				return false;
+			}
+			double MeanX = 0.0, MeanY = 0.0, Mean[3] = {0.0, 0.0, 0.0};
+			for (std::size_t Number = 0; Number < Seen.size(); ++Number)
+			{
+				MeanX += Drawn[Number][0] / Count;
+				MeanY += Drawn[Number][1] / Count;
+				for (std::size_t Row = 0; Row < 3; ++Row)
+				{
+					Mean[Row] += Seen[Number][Row] / Count;
+				}
+			}
+			double XX = 0.0, XY = 0.0, YY = 0.0, XV[3] = {0.0, 0.0, 0.0}, YV[3] = {0.0, 0.0, 0.0};
+			for (std::size_t Number = 0; Number < Seen.size(); ++Number)
+			{
+				const double X = Drawn[Number][0] - MeanX, Y = Drawn[Number][1] - MeanY;
+				XX += X * X, XY += X * Y, YY += Y * Y;
+				for (std::size_t Row = 0; Row < 3; ++Row)
+				{
+					XV[Row] += X * (Seen[Number][Row] - Mean[Row]);
+					YV[Row] += Y * (Seen[Number][Row] - Mean[Row]);
+				}
+			}
+			const double Det = XX * YY - XY * XY;
+			if (Det <= 1e-3 * (XX + YY) * (XX + YY))
+			{
+				return false;
+			}
+			double AlongX = 0.0, AlongY = 0.0;
+			for (std::size_t Row = 0; Row < 3; ++Row)
+			{
+				const double StepX = (XV[Row] * YY - YV[Row] * XY) / Det, StepY = (YV[Row] * XX - XV[Row] * XY) / Det;
+				Place.Rows[Row] = {static_cast<float>(StepX), static_cast<float>(StepY), static_cast<float>(Mean[Row] - StepX * MeanX - StepY * MeanY)};
+				AlongX += StepX * StepX;
+				AlongY += StepY * StepY;
+			}
+			AlongX = std::sqrt(AlongX), AlongY = std::sqrt(AlongY);
+			const double Scale = (AlongX + AlongY) / 2.0;
+			if (Scale <= 1e-6 || std::min(AlongX, AlongY) < 0.6 * std::max(AlongX, AlongY))
+			{
+				return false;
+			}
+			double Left = 0.0;
+			for (std::size_t Number = 0; Number < Seen.size(); ++Number)
+			{
+				double Square = 0.0;
+				for (std::size_t Row = 0; Row < 3; ++Row)
+				{
+					const double At = Place.Rows[Row][0] * Drawn[Number][0] + Place.Rows[Row][1] * Drawn[Number][1] + Place.Rows[Row][2] - Seen[Number][Row];
+					Square += At * At;
+				}
+				Left += std::sqrt(Square) / Scale / Count;
+			}
+			Off = static_cast<float>(Left);
+			return true;
+		}
+
+		/**
+		 * A battle sprite no signature finds, looked up by its parts alone (13.12.2026: Rico's deathblows - the game moves
+		 * the sprite's parts off their place for a spin, or turns some by matrices of their own, and no frame of the index
+		 * has that signature; they showed as the old pack's pieces). The frame whose parts are these (FWholeFrames::ByParts;
+		 * of several, the one laid out most alike). Parts all level and only moved together (or mirrored): the frame's
+		 * picture whole, its rectangle moved (BattleMovedFrames). Otherwise each part takes its own rectangle of the
+		 * picture, at the corners the game gives it (BattlePartUv). True when a frame was found (its picture may be loading).
+		 */
+		bool FindBattlePartsFrame(const FVram& Vram, std::size_t Drawer, const std::vector<const FSpriteQuad*>& Parts, const std::vector<std::size_t>& Numbers,
+			uint64 Signature)
+		{
+			if (Signature != 0 && PartsMisses.count(Signature) != 0)
+			{
+				return false;
+			}
+			std::vector<FOwn> Owns;
+			if (!SpriteOwnCorners(Parts, Owns))
+			{
+				return false;
+			}
+			struct FShown
+			{
+				std::size_t Part = 0;
+				uint64 Hash = 0;
+				int Flip = 0;
+				float MinX = 0.0f, MinY = 0.0f, MaxX = 0.0f, MaxY = 0.0f, Unit = 0.0f;
+				bool bLevel = false;
+			};
+			std::vector<FShown> Shown;
+			std::vector<uint64> Hashes;
+			for (std::size_t Number = 0; Number < Parts.size(); ++Number)
+			{
+				const FOwn& Own = Owns[Number];
+				const float Area = (Own[1][0] - Own[0][0]) * (Own[2][1] - Own[0][1]) - (Own[1][1] - Own[0][1]) * (Own[2][0] - Own[0][0]);
+				if (std::abs(Area) < 1e-3f)
+				{
+					continue;	// a piece with no area shows nothing (WholeFrameSignature leaves it out too)
+				}
+				FShown Each;
+				Each.Part = Number;
+				Each.Hash = PartCanonHash(Vram, *Parts[Number], Each.Flip);
+				Each.MinX = std::min(std::min(Own[0][0], Own[1][0]), std::min(Own[2][0], Own[3][0]));
+				Each.MaxX = std::max(std::max(Own[0][0], Own[1][0]), std::max(Own[2][0], Own[3][0]));
+				Each.MinY = std::min(std::min(Own[0][1], Own[1][1]), std::min(Own[2][1], Own[3][1]));
+				Each.MaxY = std::max(std::max(Own[0][1], Own[1][1]), std::max(Own[2][1], Own[3][1]));
+				Each.bLevel = Own[1][1] == Own[0][1] && Own[2][0] == Own[0][0];
+				const float Wide = static_cast<float>(std::max(1, std::abs(Parts[Number]->U1 - Parts[Number]->U0)));
+				Each.Unit = std::hypot(Own[1][0] - Own[0][0], Own[1][1] - Own[0][1]) / Wide;
+				Shown.push_back(Each);
+				Hashes.push_back(Each.Hash);
+			}
+			if (Shown.empty())
+			{
+				return false;
+			}
+			std::sort(Hashes.begin(), Hashes.end());
+			std::vector<uint8> Data;
+			Data.reserve(4 + Hashes.size() * 8);
+			for (int Byte = 0; Byte < 4; ++Byte)
+			{
+				Data.push_back(static_cast<uint8>(Hashes.size() >> (Byte * 8)));
+			}
+			for (const uint64 Hash : Hashes)
+			{
+				for (int Byte = 0; Byte < 8; ++Byte)
+				{
+					Data.push_back(static_cast<uint8>(Hash >> (Byte * 8)));
+				}
+			}
+			const auto Found = WholeFrames.ByParts.find(Fnv64(Data.data(), Data.size()));
+			float Unit = 0.0f;
+			for (const FShown& Each : Shown)
+			{
+				Unit = Unit > 0.0f ? Unit : Each.bLevel ? Each.Unit : 0.0f;
+			}
+			Unit = Unit > 0.0f ? Unit : Shown.front().Unit;
+			if (Found == WholeFrames.ByParts.end() || Unit <= 0.0f)
+			{
+				if (Signature != 0)
+				{
+					if (PartsMisses.size() > 65536)
+					{
+						PartsMisses.clear();
+					}
+					PartsMisses.insert(Signature);
+				}
+				return false;
+			}
+			// Of the frames drawn in their true pose, the one whose parts' middles lie just as shown: its picture whole.
+			const FPartsFrame* Posed = nullptr;
+			FPosedPlace PosedPlace;
+			float PosedOff = 0.0f;
+			for (const FPartsFrame& Candidate : Found->second)
+			{
+				if (!Candidate.bPosed)
+				{
+					continue;
+				}
+				std::vector<std::array<float, 3>> Seen;
+				std::vector<std::array<float, 2>> Drawn;
+				std::vector<char> Used(Candidate.Parts.size(), 0);
+				for (const FShown& Each : Shown)
+				{
+					for (std::size_t Other = 0; Other < Candidate.Parts.size(); ++Other)
+					{
+						if (Used[Other] == 0 && Candidate.Parts[Other].Hash == Each.Hash)
+						{
+							Used[Other] = 1;
+							std::array<float, 3> Middle{};
+							for (std::size_t Corner = 0; Corner < 4; ++Corner)
+							{
+								const std::array<float, 3> At = ViewPoint(Parts[Each.Part]->Matrix, Parts[Each.Part]->Corners[Corner]);
+								Middle = {Middle[0] + At[0] / 4.0f, Middle[1] + At[1] / 4.0f, Middle[2] + At[2] / 4.0f};
+							}
+							Seen.push_back(Middle);
+							Drawn.push_back({Candidate.Parts[Other].MiddleX, Candidate.Parts[Other].MiddleY});
+							break;
+						}
+					}
+				}
+				FPosedPlace Place;
+				float Off = 0.0f;
+				if (Seen.size() == Shown.size() && PlacePosedFrame(Seen, Drawn, Place, Off) && (Posed == nullptr || Off < PosedOff))
+				{
+					Posed = &Candidate;
+					PosedPlace = Place;
+					PosedOff = Off;
+				}
+			}
+			bool bAllPosed = true;
+			for (const FPartsFrame& Candidate : Found->second)
+			{
+				bAllPosed = bAllPosed && Candidate.bPosed;
+			}
+			static constexpr float PosedLimit = 1.5f;	// sprite pixels off, the mean over the parts
+			if (Posed != nullptr && (bAllPosed || PosedOff <= PosedLimit))
+			{
+				const bool bPosedReady = IsReady(Posed->Whole.Picture);
+				if (WholeGroupsAsked.insert(Posed->Whole.Group).second)
+				{
+					for (const std::string& Picture : WholeFrames.Groups[static_cast<std::size_t>(Posed->Whole.Group)])
+					{
+						AskLater(Picture);
+					}
+				}
+				if (bPosedReady)
+				{
+					if (Dumping2D())
+					{
+						char Note[160];
+						std::snprintf(Note, sizeof(Note), " [posed: whole by %zu middles, %.2f pixels off; %zu candidates]", Shown.size(), static_cast<double>(PosedOff),
+							Found->second.size());
+						BattlePartsNote[Drawer] = Note;
+					}
+					BattleMovedFrames.push_back(Posed->Whole);	// reserved for every drawer: its place stays
+					BattleWholeFrame[Drawer] = &BattleMovedFrames.back();
+					BattleWholeFrameUnit[Drawer] = Unit;
+					BattleWholeFrameAnchor[Drawer] = Parts.front();
+					PosedPlace.bLaid = true;
+					BattlePosedPlace[Drawer] = PosedPlace;
+				}
+				return true;
+			}
+			// Each shown part's part of a frame (the same hash, each once), and how alike the two are laid out: the parts'
+			// middles about their mean, as shown and mirrored.
+			const FPartsFrame* Best = nullptr;
+			std::vector<std::size_t> BestMatch;
+			float BestScore = 0.0f;
+			for (const FPartsFrame& Candidate : Found->second)
+			{
+				std::vector<std::size_t> Match(Shown.size(), Candidate.Parts.size());
+				std::vector<char> Used(Candidate.Parts.size(), 0);
+				bool bAll = !Candidate.bPosed;	// a posed picture does not fit the parts' level boxes
+				for (std::size_t Number = 0; Number < Shown.size() && bAll; ++Number)
+				{
+					for (std::size_t Other = 0; Other < Candidate.Parts.size(); ++Other)
+					{
+						if (Used[Other] == 0 && Candidate.Parts[Other].Hash == Shown[Number].Hash)
+						{
+							Used[Other] = 1;
+							Match[Number] = Other;
+							break;
+						}
+					}
+					bAll = Match[Number] < Candidate.Parts.size();
+				}
+				if (!bAll)
+				{
+					continue;
+				}
+				float MeanX = 0.0f, MeanY = 0.0f, FrameX = 0.0f, FrameY = 0.0f;
+				for (std::size_t Number = 0; Number < Shown.size(); ++Number)
+				{
+					const FPartsFrame::FPart& Part = Candidate.Parts[Match[Number]];
+					MeanX += (Shown[Number].MinX + Shown[Number].MaxX) / 2.0f / Unit;
+					MeanY += (Shown[Number].MinY + Shown[Number].MaxY) / 2.0f / Unit;
+					FrameX += static_cast<float>(Part.X0 + Part.X1) / 2.0f;
+					FrameY += static_cast<float>(Part.Y0 + Part.Y1) / 2.0f;
+				}
+				const float Count = static_cast<float>(Shown.size());
+				MeanX /= Count, MeanY /= Count, FrameX /= Count, FrameY /= Count;
+				float Plain = 0.0f, Mirrored = 0.0f;
+				for (std::size_t Number = 0; Number < Shown.size(); ++Number)
+				{
+					const FPartsFrame::FPart& Part = Candidate.Parts[Match[Number]];
+					const float X = (Shown[Number].MinX + Shown[Number].MaxX) / 2.0f / Unit - MeanX, Y = (Shown[Number].MinY + Shown[Number].MaxY) / 2.0f / Unit - MeanY;
+					const float OtherX = static_cast<float>(Part.X0 + Part.X1) / 2.0f - FrameX, OtherY = static_cast<float>(Part.Y0 + Part.Y1) / 2.0f - FrameY;
+					Plain += (X - OtherX) * (X - OtherX) + (Y - OtherY) * (Y - OtherY);
+					Mirrored += (X + OtherX) * (X + OtherX) + (Y - OtherY) * (Y - OtherY);
+				}
+				const float Score = std::min(Plain, Mirrored);
+				if (Best == nullptr || Score < BestScore)
+				{
+					Best = &Candidate;
+					BestMatch = Match;
+					BestScore = Score;
+				}
+			}
+			if (Best == nullptr)
+			{
+				return false;
+			}
+			const FWholeFrame& Whole = Best->Whole;
+			const bool bReady = IsReady(Whole.Picture);
+			if (WholeGroupsAsked.insert(Whole.Group).second)
+			{
+				for (const std::string& Picture : WholeFrames.Groups[static_cast<std::size_t>(Whole.Group)])
+				{
+					AskLater(Picture);
+				}
+			}
+			if (!bReady)
+			{
+				return true;
+			}
+			// Only moved (or mirrored and moved): every part level, of one unit, and off its place in the frame by one step.
+			bool bPlain = true, bMirrored = true;
+			int MoveX = 0, MoveY = 0, MirrorX = 0;
+			for (std::size_t Number = 0; Number < Shown.size(); ++Number)
+			{
+				const FShown& Each = Shown[Number];
+				const FPartsFrame::FPart& Part = Best->Parts[BestMatch[Number]];
+				if (!Each.bLevel || std::abs(Each.Unit - Unit) > Unit * 0.02f)
+				{
+					bPlain = bMirrored = false;
+					break;
+				}
+				const int X0 = static_cast<int>(std::nearbyint(Each.MinX / Unit)), Y0 = static_cast<int>(std::nearbyint(Each.MinY / Unit));
+				const int X1 = static_cast<int>(std::nearbyint(Each.MaxX / Unit)), Y1 = static_cast<int>(std::nearbyint(Each.MaxY / Unit));
+				if (Number == 0)
+				{
+					MoveX = X0 - Part.X0;
+					MoveY = Y0 - Part.Y0;
+					MirrorX = X0 + Part.X1;
+				}
+				const bool bSize = X1 - X0 == Part.X1 - Part.X0 && Y1 - Y0 == Part.Y1 - Part.Y0 && Y0 - Part.Y0 == MoveY;
+				bPlain = bPlain && bSize && X0 - Part.X0 == MoveX;
+				bMirrored = bMirrored && bSize && X0 + Part.X1 == MirrorX;
+			}
+			if (bPlain || bMirrored)
+			{
+				FWholeFrame Moved = Whole;
+				Moved.X0 = bPlain ? Whole.X0 + MoveX : MirrorX - Whole.X1;
+				Moved.X1 = bPlain ? Whole.X1 + MoveX : MirrorX - Whole.X0;
+				Moved.Y0 = Whole.Y0 + MoveY;
+				Moved.Y1 = Whole.Y1 + MoveY;
+				Moved.bMirror = !bPlain;
+				if (Dumping2D())
+				{
+					char Note[256];
+					std::snprintf(Note, sizeof(Note), " [every part by one step: %s x %d y %d; the frame %d %d %d %d -> %d %d %d %d; unit %g; %zu candidates]",
+						bPlain ? "plain" : "mirrored", bPlain ? MoveX : MirrorX, MoveY, Whole.X0, Whole.Y0, Whole.X1, Whole.Y1, Moved.X0, Moved.Y0, Moved.X1, Moved.Y1,
+						static_cast<double>(Unit), Found->second.size());
+					BattlePartsNote[Drawer] = Note;
+				}
+				BattleMovedFrames.push_back(std::move(Moved));	// reserved for every drawer: its place stays
+				BattleWholeFrame[Drawer] = &BattleMovedFrames.back();
+				BattleWholeFrameUnit[Drawer] = Unit;
+				BattleWholeFrameAnchor[Drawer] = Parts.front();	// the space the step was measured in (SpriteOwnCorners)
+				return true;
+			}
+			// Most of the sprite only moved (14.12.2026: Citan with his sword - a deathblow's frame that is no frame of the
+			// index: the body's parts stand as in the frame found and only the sword's or an arm's part is turned or apart.
+			// Cut part by part out of a picture drawn as one whole, the figure came out in pieces with straight edges - the
+			// user: "half the figure is cut off", "there are cuts"). The parts that are level, of the frame's size and off
+			// their place by one and the same step: when they hold at least the share below of the parts' area, the picture is
+			// drawn whole, moved by that step - the body right, the turned part as the frame found has it.
+			// XENO_PARTS_MOSTLY=<share, 0.6>; 0: off (every such frame in pieces, as before).
+			{
+				static const float MostlyShare = [] {
+					const char* Value = std::getenv("XENO_PARTS_MOSTLY");
+					return Value != nullptr ? static_cast<float>(std::atof(Value)) : 0.6f;
+				}();
+				struct FStep
+				{
+					int X = 0, Y = 0, Mirror = 0;
+					float Area = 0.0f, Unit = 0.0f;
+					bool bFits = false;
+					std::size_t Group = 0;
+				};
+				// The parts by matrix: each measured by its own corners under its own matrix (a part carried into the first
+				// part's space through the flat inverse stands off its place there by what its depth adds).
+				std::vector<const FSpriteQuad*> Groups;
+				std::vector<FStep> Steps(Shown.size());
+				float AllArea = 0.0f;
+				for (std::size_t Number = 0; Number < Shown.size(); ++Number)
+				{
+					const FSpriteQuad& Quad = *Parts[Shown[Number].Part];
+					const FPartsFrame::FPart& Part = Best->Parts[BestMatch[Number]];
+					FStep& Step = Steps[Number];
+					Step.Area = static_cast<float>((Part.X1 - Part.X0) * (Part.Y1 - Part.Y0));
+					AllArea += Step.Area;
+					Step.Group = Groups.size();
+					for (std::size_t Group = 0; Group < Groups.size(); ++Group)
+					{
+						if (Groups[Group]->Matrix.M == Quad.Matrix.M && Groups[Group]->Matrix.T == Quad.Matrix.T)
+						{
+							Step.Group = Group;
+							break;
+						}
+					}
+					if (Step.Group == Groups.size())
+					{
+						Groups.push_back(&Quad);
+					}
+					const float Raw[4][2] = {{static_cast<float>(Quad.Corners[0][0]), static_cast<float>(Quad.Corners[0][1])},
+						{static_cast<float>(Quad.Corners[1][0]), static_cast<float>(Quad.Corners[1][1])},
+						{static_cast<float>(Quad.Corners[2][0]), static_cast<float>(Quad.Corners[2][1])},
+						{static_cast<float>(Quad.Corners[3][0]), static_cast<float>(Quad.Corners[3][1])}};
+					if (Raw[1][1] != Raw[0][1] || Raw[2][0] != Raw[0][0])
+					{
+						continue;	// turned
+					}
+					const float Wide = static_cast<float>(std::max(1, std::abs(Quad.U1 - Quad.U0)));
+					Step.Unit = std::abs(Raw[1][0] - Raw[0][0]) / Wide;
+					if (Step.Unit <= 0.0f)
+					{
+						continue;
+					}
+					const float MinX = std::min(Raw[0][0], Raw[1][0]), MaxX = std::max(Raw[0][0], Raw[1][0]);
+					const float MinY = std::min(Raw[0][1], Raw[2][1]), MaxY = std::max(Raw[0][1], Raw[2][1]);
+					const int X0 = static_cast<int>(std::nearbyint(MinX / Step.Unit)), Y0 = static_cast<int>(std::nearbyint(MinY / Step.Unit));
+					const int X1 = static_cast<int>(std::nearbyint(MaxX / Step.Unit)), Y1 = static_cast<int>(std::nearbyint(MaxY / Step.Unit));
+					if (X1 - X0 != Part.X1 - Part.X0 || Y1 - Y0 != Part.Y1 - Part.Y0)
+					{
+						continue;
+					}
+					Step.bFits = true;
+					Step.X = X0 - Part.X0;
+					Step.Y = Y0 - Part.Y0;
+					Step.Mirror = X0 + Part.X1;
+				}
+				float MostArea = 0.0f, StepUnit = 0.0f;
+				int StepX = 0, StepY = 0;
+				bool bStepMirrored = false;
+				std::size_t StepGroup = 0;
+				for (const FStep& Step : Steps)
+				{
+					if (!Step.bFits)
+					{
+						continue;
+					}
+					float PlainArea = 0.0f, MirroredArea = 0.0f;
+					for (const FStep& Other : Steps)
+					{
+						if (Other.bFits && Other.Group == Step.Group && Other.Y == Step.Y && std::abs(Other.Unit - Step.Unit) <= Step.Unit * 0.02f)
+						{
+							PlainArea += Other.X == Step.X ? Other.Area : 0.0f;
+							MirroredArea += Other.Mirror == Step.Mirror ? Other.Area : 0.0f;
+						}
+					}
+					if (PlainArea > MostArea)
+					{
+						MostArea = PlainArea, StepX = Step.X, StepY = Step.Y, bStepMirrored = false, StepGroup = Step.Group, StepUnit = Step.Unit;
+					}
+					if (MirroredArea > MostArea)
+					{
+						MostArea = MirroredArea, StepX = Step.Mirror, StepY = Step.Y, bStepMirrored = true, StepGroup = Step.Group, StepUnit = Step.Unit;
+					}
+				}
+				if (MostlyShare > 0.0f && AllArea > 0.0f && MostArea >= AllArea * MostlyShare)
+				{
+					FWholeFrame Moved = Whole;
+					Moved.X0 = !bStepMirrored ? Whole.X0 + StepX : StepX - Whole.X1;
+					Moved.X1 = !bStepMirrored ? Whole.X1 + StepX : StepX - Whole.X0;
+					Moved.Y0 = Whole.Y0 + StepY;
+					Moved.Y1 = Whole.Y1 + StepY;
+					Moved.bMirror = bStepMirrored;
+					if (Dumping2D())
+					{
+						char Note[256];
+						std::snprintf(Note, sizeof(Note), " [most parts by one step in their own matrix: %s x %d y %d, share %.2f, group %zu of %zu; the frame %d %d %d %d -> %d %d %d %d; unit %g; parts:",
+							bStepMirrored ? "mirrored" : "plain", StepX, StepY, static_cast<double>(MostArea / AllArea), StepGroup, Groups.size(), Whole.X0, Whole.Y0, Whole.X1, Whole.Y1,
+							Moved.X0, Moved.Y0, Moved.X1, Moved.Y1, static_cast<double>(StepUnit));
+						std::string Text = Note;
+						for (std::size_t Number = 0; Number < Steps.size(); ++Number)
+						{
+							const FPartsFrame::FPart& Part = Best->Parts[BestMatch[Number]];
+							std::snprintf(Note, sizeof(Note), " %dx%d %s group %zu x %d mirror %d y %d;", Part.X1 - Part.X0, Part.Y1 - Part.Y0,
+								Steps[Number].bFits ? "fits" : "off", Steps[Number].Group, Steps[Number].X, Steps[Number].Mirror, Steps[Number].Y);
+							Text += Note;
+						}
+						BattlePartsNote[Drawer] = Text + "]";
+					}
+					BattleMovedFrames.push_back(std::move(Moved));	// reserved for every drawer: its place stays
+					BattleWholeFrame[Drawer] = &BattleMovedFrames.back();
+					BattleWholeFrameUnit[Drawer] = StepUnit;
+					BattleWholeFrameAnchor[Drawer] = Groups[StepGroup];
+					return true;
+				}
+			}
+			// Each part from its rectangle of the picture. The texels as they lie in VRAM, flipped by Each.Flip, are the hash's;
+			// the frame's facing texels flipped by Part.Flip are too: the facing ones are VRAM's flipped by both.
+			const float Wide = static_cast<float>(Whole.X1 - Whole.X0), High = static_cast<float>(Whole.Y1 - Whole.Y0);
+			for (std::size_t Number = 0; Number < Shown.size(); ++Number)
+			{
+				const FShown& Each = Shown[Number];
+				const FPartsFrame::FPart& Part = Best->Parts[BestMatch[Number]];
+				const FSpriteQuad& Quad = *Parts[Each.Part];
+				const std::size_t At = Numbers[Each.Part];
+				if (At >= BattlePartUv.size())
+				{
+					continue;
+				}
+				const int Flip = Each.Flip ^ Part.Flip;
+				const int FirstU = std::min<int>(Quad.U0, Quad.U1), FirstV = std::min<int>(Quad.V0, Quad.V1);
+				for (std::size_t Corner = 0; Corner < 4; ++Corner)
+				{
+					const bool bFarU = ((Corner & 1) != 0 ? Quad.U1 : Quad.U0) != FirstU, bFarV = ((Corner & 2) != 0 ? Quad.V1 : Quad.V0) != FirstV;
+					const bool bRight = bFarU != ((Flip & 1) != 0), bLow = bFarV != ((Flip & 2) != 0);
+					BattlePartUv[At][Corner * 2] = (static_cast<float>(bRight ? Part.X1 : Part.X0) - static_cast<float>(Whole.X0)) / Wide;
+					BattlePartUv[At][Corner * 2 + 1] = (static_cast<float>(bLow ? Part.Y1 : Part.Y0) - static_cast<float>(Whole.Y0)) / High;
+				}
+				BattlePartHas[At] = 1;
+			}
+			BattlePartsFrame[Drawer] = Best;
+			return true;
+		}
+
+		/** How each drawer found by its parts was placed, for the report (F6). */
+		std::unordered_map<std::size_t, std::string> BattlePartsNote;
+
+		/** A part of a drawer found by its parts (FindBattlePartsFrame) drawn from the frame's picture, at the part's own corners. */
+		void AddBattlePartOfFrame(FCollector& Into, const FSpriteQuad& Quad, const std::array<std::array<float, 3>, 4>& Places, std::size_t Drawer, std::size_t Number)
+		{
+			const FWholeFrame& Picture = BattlePartsFrame[Drawer]->Whole;
+			const std::array<float, 8>& Uv = BattlePartUv[Number];
+			std::array<FCorner, 4> Out{};
+			float MinU = 1.0f, MinV = 1.0f, MaxU = 0.0f, MaxV = 0.0f;
+			for (std::size_t Corner = 0; Corner < 4; ++Corner)
+			{
+				Out[Corner].Pos = Places[Corner];
+				Out[Corner].Color = {static_cast<uint8_t>(Quad.ColorCode), static_cast<uint8_t>(Quad.ColorCode >> 8), static_cast<uint8_t>(Quad.ColorCode >> 16)};
+				Out[Corner].U = Uv[Corner * 2];
+				Out[Corner].V = Uv[Corner * 2 + 1];
+				MinU = std::min(MinU, Out[Corner].U);
+				MaxU = std::max(MaxU, Out[Corner].U);
+				MinV = std::min(MinV, Out[Corner].V);
+				MaxV = std::max(MaxV, Out[Corner].V);
+			}
+			FLook Look;
+			SetPage(Look, FTexturePage::FromPortAttribute(Quad.TexturePage), FClutPosition::FromPortAttribute(Quad.Clut));
+			Look.Flags = ((Quad.ColorCode >> 24 & 1) != 0 ? FlagRaw : 0.0f) + (BattleWholeFrameBlend[Drawer] != EBlend::Opaque ? FlagSemi : 0.0f);
+			Look.Order = CurrentOrder;
+			Look.Clamp = {MinU, MinV, MaxU, MaxV};
+			static const std::array<float, 3> Facing{0.0f, 0.5f, 0.866f};
+			PushPrimitive(Into.Get(BattleWholeFrameBlend[Drawer], Picture.Picture), Out, 4, Look, &Facing);
+			if (BattleWholeFrameDrawn[Drawer] == 0)
+			{
+				BattleWholeFrameDrawn[Drawer] = 1;
+				++WholeFramesDrawn;
+			}
+			if (Dumping2D())
+			{
+				Dump("whole frame battle drawer %zu: part %zu of %s, picture %g,%g-%g,%g\n", Drawer, Number, Picture.Picture.c_str(), MinU, MinV, MaxU, MaxV);
+			}
+		}
+
 		/** Each sprite drawer's whole frame for this battle frame (FindWholeFrame; AddBattleQuad draws it). */
 		void FindBattleWholeFrames(const FBattleShowFrame& Frame, const FVram& Vram)
 		{
 			BattleWholeFrame.assign(Frame.Drawers.size(), nullptr);
 			BattleWholeFrameUnit.assign(Frame.Drawers.size(), 0.0f);
+			BattleWholeFrameAnchor.assign(Frame.Drawers.size(), nullptr);
+			BattlePosedPlace.assign(Frame.Drawers.size(), FPosedPlace{});
+			BattlePartsNote.clear();
 			BattleWholeFrameDrawn.assign(Frame.Drawers.size(), 0);
+			BattleWholeFrameBlend.assign(Frame.Drawers.size(), EBlend::Opaque);
+			BattleMovedFrames.clear();
+			BattleMovedFrames.reserve(Frame.Drawers.size());
+			BattlePartsFrame.assign(Frame.Drawers.size(), nullptr);
+			BattlePartUv.assign(Frame.Quads.size(), std::array<float, 8>{});
+			BattlePartHas.assign(Frame.Quads.size(), 0);
 			if (WholeFrames.Frames.empty() || !Options.bHd || !Options.bHdSprites)
 			{
 				return;
 			}
-			// The recorder's parts of a drawer (RecordFrames): a sprite drawer's quads with a cell; a drawer with a
-			// half-transparent part (a fade, a flash) stays in pieces.
+			// The recorder's parts of a drawer (RecordFrames): a sprite drawer's quads with a cell. A drawer whose parts are
+			// all half-transparent in one blend (a dash's afterimages, 13.12.2026: Fei's trail showed the old pack's pieces)
+			// is drawn whole in that blend; one with opaque and half-transparent parts mixed (a fade, a flash) stays in pieces.
 			std::vector<std::vector<const FSpriteQuad*>> Parts(Frame.Drawers.size());
-			std::vector<char> Plain(Frame.Drawers.size(), 1);
+			std::vector<std::vector<std::size_t>> PartNumbers(Frame.Drawers.size());
+			std::vector<char> ByParts(Frame.Drawers.size(), 0);
+			std::vector<int> Semi(Frame.Drawers.size(), 0), Opaque(Frame.Drawers.size(), 0), PageBlend(Frame.Drawers.size(), -1);
+			std::vector<char> OneBlend(Frame.Drawers.size(), 1);
 			for (const FBattleShowQuad& Entry : Frame.Quads)
 			{
 				const FSpriteQuad& Quad = Entry.Quad;
@@ -4476,21 +5453,88 @@ namespace Xeno
 				if (Entry.Drawer < Frame.Drawers.size() && Frame.Drawers[Entry.Drawer].Kind == EBattleShowDrawer::Sprite && bPart)
 				{
 					Parts[Entry.Drawer].push_back(&Quad);
-					Plain[Entry.Drawer] = Plain[Entry.Drawer] && (Quad.ColorCode >> 25 & 1) == 0;
+					PartNumbers[Entry.Drawer].push_back(static_cast<std::size_t>(&Entry - Frame.Quads.data()));
+					if ((Quad.ColorCode >> 25 & 1) != 0)
+					{
+						++Semi[Entry.Drawer];
+						const int Blend = static_cast<int>(FTexturePage::FromPortAttribute(Quad.TexturePage).Blend);
+						OneBlend[Entry.Drawer] = OneBlend[Entry.Drawer] && (PageBlend[Entry.Drawer] < 0 || PageBlend[Entry.Drawer] == Blend);
+						PageBlend[Entry.Drawer] = Blend;
+					}
+					else
+					{
+						++Opaque[Entry.Drawer];
+					}
 				}
 			}
+			std::vector<char> Plain(Frame.Drawers.size(), 0);
 			for (std::size_t Drawer = 0; Drawer < Parts.size(); ++Drawer)
 			{
+				Plain[Drawer] = Semi[Drawer] == 0 || (Opaque[Drawer] == 0 && OneBlend[Drawer]);
 				if (!Parts[Drawer].empty() && Plain[Drawer])
 				{
-					BattleWholeFrame[Drawer] = FindWholeFrame(Vram, Parts[Drawer], BattleWholeFrameUnit[Drawer], [&] { return "battle drawer " + std::to_string(Drawer); });
+					uint64 Signature = 0;
+					bool bFound = false;
+					BattleWholeFrame[Drawer] = FindWholeFrame(Vram, Parts[Drawer], BattleWholeFrameUnit[Drawer], [&] { return "battle drawer " + std::to_string(Drawer); },
+						&Signature, &bFound);
+					if (BattleWholeFrame[Drawer] != nullptr)
+					{
+						// The frame's rectangle is in the FIRST LISTED part's space (SpriteOwnCorners, the recorder), so the picture
+						// goes through that part's matrix, not through the first drawn part's (14.12.2026: sword Citan's frames
+						// with the katana or the body in a matrix of its own came out turned the other way and off their place).
+						BattleWholeFrameAnchor[Drawer] = Parts[Drawer].front();
+					}
+					if (!bFound && !WholeFrames.ByParts.empty())
+					{
+						// No frame of this signature: the game moved the sprite or turned its parts (13.12.2026). By its parts alone.
+						ByParts[Drawer] = FindBattlePartsFrame(Vram, Drawer, Parts[Drawer], PartNumbers[Drawer], Signature) ? 1 : 0;
+						// XENO_PARTS_LOG=1 (14.12.2026): each such signature once, and how it is drawn - to list the frames that
+						// come out in pieces over a whole run, not only on the frames a report was taken.
+						static const bool bPartsLog = std::getenv("XENO_PARTS_LOG") != nullptr;
+						static std::unordered_set<uint64> PartsLogged;
+						const bool bLoading = ByParts[Drawer] != 0 && BattlePartsFrame[Drawer] == nullptr && BattleWholeFrame[Drawer] == nullptr;
+						if (bPartsLog && Signature != 0 && !bLoading && PartsLogged.insert(Signature).second)
+						{
+							std::fprintf(stderr, "parts-frame %016llx %s %s\n", static_cast<unsigned long long>(Signature),
+								BattlePartsFrame[Drawer] != nullptr ? "pieces" : ByParts[Drawer] != 0 ? "moved" : "none",
+								BattlePartsFrame[Drawer] != nullptr ? BattlePartsFrame[Drawer]->Whole.Picture.c_str()
+								: BattleWholeFrame[Drawer] != nullptr ? BattleWholeFrame[Drawer]->Picture.c_str() : "-");
+						}
+					}
+					if (Semi[Drawer] != 0)
+					{
+						BattleWholeFrameBlend[Drawer] = BlendOf(FTexturePage::FromPortAttribute(Parts[Drawer].front()->TexturePage).Blend);
+					}
+				}
+				if (Dumping2D() && !Parts[Drawer].empty())
+				{
+					// The report (F6): why a sprite drawer is or is not drawn whole (13.12.2026).
+					float Unit = 0.0f;
+					const uint64 Signature = WholeFrameSignature(Vram, Parts[Drawer], Unit);
+					const auto Found = Signature != 0 ? WholeFrames.Frames.find(Signature) : WholeFrames.Frames.end();
+					const char* Why = !Plain[Drawer] ? "opaque and half-transparent parts mixed: in pieces"
+						: BattlePartsFrame[Drawer] != nullptr ? "found by its parts, turned or apart: each part from the frame's picture"
+						: ByParts[Drawer] != 0 && BattleWholeFrame[Drawer] != nullptr ? "found by its parts, moved whole: drawn"
+						: ByParts[Drawer] != 0 ? "found by its parts, its picture loading: in pieces"
+						: Signature == 0 ? "no signature (parts of other matrices or units): in pieces"
+						: Found == WholeFrames.Frames.end() ? "not found: in pieces"
+						: BattleWholeFrame[Drawer] != nullptr ? "drawn" : "its picture loading: in pieces";
+					const std::string Shown = BattlePartsFrame[Drawer] != nullptr ? BattlePartsFrame[Drawer]->Whole.Picture
+						: BattleWholeFrame[Drawer] != nullptr ? BattleWholeFrame[Drawer]->Picture
+						: Found != WholeFrames.Frames.end() ? Found->second.Picture : std::string();
+					const auto Note = BattlePartsNote.find(Drawer);
+					Dump("whole frame lookup battle drawer %zu: %zu parts%s, signature %016llx, %s%s%s%s\n", Drawer, Parts[Drawer].size(),
+						Semi[Drawer] != 0 && Opaque[Drawer] == 0 ? " (all half-transparent)" : "", static_cast<unsigned long long>(Signature), Why, Shown.empty() ? "" : " ",
+						Shown.c_str(), ByParts[Drawer] != 0 && Note != BattlePartsNote.end() ? Note->second.c_str() : "");
 				}
 			}
 		}
 
 		/** A drawer's whole frame (FindBattleWholeFrames) drawn at its first part, in the frame's drawing order there. */
-		void AddBattleWholeFrame(FCollector& Into, const FSpriteQuad& First, std::size_t Drawer)
+		void AddBattleWholeFrame(FCollector& Into, const FSpriteQuad& FirstDrawn, std::size_t Drawer)
 		{
+			// A frame found by its parts (FindBattlePartsFrame): through the matrix of the parts its place was taken from.
+			const FSpriteQuad& First = Drawer < BattleWholeFrameAnchor.size() && BattleWholeFrameAnchor[Drawer] != nullptr ? *BattleWholeFrameAnchor[Drawer] : FirstDrawn;
 			const FWholeFrame& Picture = *BattleWholeFrame[Drawer];
 			const float Unit = BattleWholeFrameUnit[Drawer];
 			const float Z = static_cast<float>(First.Corners[0][2]);
@@ -4503,6 +5547,18 @@ namespace Xeno
 				{
 					View[Corner][Row] = (static_cast<float>(First.Matrix.M[Row][0]) * X + static_cast<float>(First.Matrix.M[Row][1]) * Y
 						+ static_cast<float>(First.Matrix.M[Row][2]) * Z) / static_cast<float>(FGteMatrix::One) + static_cast<float>(First.Matrix.T[Row]);
+				}
+			}
+			if (Drawer < BattlePosedPlace.size() && BattlePosedPlace[Drawer].bLaid)
+			{
+				const auto& Rows = BattlePosedPlace[Drawer].Rows;
+				for (std::size_t Corner = 0; Corner < 4; ++Corner)
+				{
+					const float X = static_cast<float>((Corner & 1) != 0 ? Picture.X1 : Picture.X0), Y = static_cast<float>((Corner & 2) != 0 ? Picture.Y1 : Picture.Y0);
+					for (std::size_t Row = 0; Row < 3; ++Row)
+					{
+						View[Corner][Row] = Rows[Row][0] * X + Rows[Row][1] * Y + Rows[Row][2];
+					}
 				}
 			}
 			if (!InFront(View, 4))
@@ -4520,15 +5576,19 @@ namespace Xeno
 			}
 			FLook Look;
 			SetPage(Look, FTexturePage::FromPortAttribute(First.TexturePage), FClutPosition::FromPortAttribute(First.Clut));
-			Look.Flags = (First.ColorCode >> 24 & 1) != 0 ? FlagRaw : 0.0f;
+			Look.Flags = ((First.ColorCode >> 24 & 1) != 0 ? FlagRaw : 0.0f) + (BattleWholeFrameBlend[Drawer] != EBlend::Opaque ? FlagSemi : 0.0f);
 			Look.Order = CurrentOrder;
 			Look.Clamp = {0.0f, 0.0f, 1.0f, 1.0f};
 			static const std::array<float, 3> Facing{0.0f, 0.5f, 0.866f};
-			PushPrimitive(Into.Get(EBlend::Opaque, Picture.Picture), Quad, 4, Look, &Facing);
+			PushPrimitive(Into.Get(BattleWholeFrameBlend[Drawer], Picture.Picture), Quad, 4, Look, &Facing);
 			++WholeFramesDrawn;
 			if (Dumping2D())
 			{
-				Dump("whole frame battle drawer %zu: %s%s\n", Drawer, Picture.Picture.c_str(), Picture.bMirror ? " mirrored" : "");
+				// its rectangle in sprite pixels and where its corners 0 and 3 stand in view space (14.12.2026: to tell where the
+				// game lays Billy's gun, a sprite of its own, against his body's frame)
+				Dump("whole frame battle drawer %zu: %s%s; rect %d %d %d %d; view %g %g %g -> %g %g %g\n", Drawer, Picture.Picture.c_str(), Picture.bMirror ? " mirrored" : "",
+					Picture.X0, Picture.Y0, Picture.X1, Picture.Y1, static_cast<double>(View[0][0]), static_cast<double>(View[0][1]), static_cast<double>(View[0][2]),
+					static_cast<double>(View[3][0]), static_cast<double>(View[3][1]), static_cast<double>(View[3][2]));
 			}
 		}
 
@@ -4758,6 +5818,14 @@ namespace Xeno
 				}
 				return;
 			}
+			// A drawer found by its parts, its parts turned or apart (FindBattlePartsFrame): this part from the frame's picture.
+			if (const std::size_t Number = static_cast<std::size_t>(&Entry - Frame.Quads.data());
+				!bShadow && bPart && Number < BattlePartHas.size() && BattlePartHas[Number] != 0 && Entry.Drawer < BattlePartsFrame.size()
+				&& BattlePartsFrame[Entry.Drawer] != nullptr)
+			{
+				AddBattlePartOfFrame(Into, Quad, Places, Entry.Drawer, Number);
+				return;
+			}
 			if (Report != nullptr)
 			{
 				Report->Who = "battle quad, drawer " + std::to_string(Entry.Drawer) + " of kind "
@@ -4920,6 +5988,59 @@ namespace Xeno
 				PushBattleFlat(Into, View, Count, Colors, bSemi, Polygon.Blend >= 0 ? static_cast<EBlendMode>(Polygon.Blend & 3) : EBlendMode::Average);
 			}
 		}
+
+		/**
+		 * The pages of the battle's 3D objects, asked for once the objects are made and before any of them is shown (AskLater):
+		 * a page first asked for as it is drawn shows the original's texels until it is built. The Black Moon Forest's boss is
+		 * the case (F6 23.12.2026, Citan in the machine's hatch): its textures lie in VRAM from the battle's start, its 21 pages
+		 * were asked for together in the frame that first shows it. Called after the frame's links, so what it draws is asked for
+		 * first. At most BattlePagesAhead pages a scene: each is 1024 x 1024.
+		 */
+		void AskBattlePages(const FVram& Vram)
+		{
+			const FBattleGameProgram* Fight = Battle();
+			if (!bLazy || Fight == nullptr || !Options.bHd || Pack.empty() || !Fight->Presentation().Show.HasStarted())
+			{
+				return;
+			}
+			const FBattleObjects& Objects = Fight->Presentation().Show.Objects;
+			for (int32 Slot = 0; Slot < FBattleObjects::SlotCount; ++Slot)
+			{
+				const FBattleObject* Object = Objects.Object(Slot);
+				if (Object == nullptr || Object->Packets == nullptr || BattlePacketsAsked[static_cast<std::size_t>(Slot)] == Object->Packets)
+				{
+					continue;
+				}
+				BattlePacketsAsked[static_cast<std::size_t>(Slot)] = Object->Packets;
+				std::set<std::pair<uint16, uint16>> Views;
+				for (const FGearBonePackets& Bone : *Object->Packets)
+				{
+					for (const FMdlTextureState& Texture : Bone.Textures)
+					{
+						Views.emplace(Texture.TexturePage, Texture.Clut);
+					}
+				}
+				for (const auto& [PageAttribute, ClutAttribute] : Views)
+				{
+					const FTexturePage Page = FTexturePage::FromAttribute(PageAttribute);
+					const uint32 View = PackTextureView(Page, FClutPosition::FromAttribute(ClutAttribute));
+					const uint32 State = Page.Y < FVram::Height ? PageState(Vram, View) : 0u;
+					if (State == 0 || BattlePagesAsked >= BattlePagesAhead)
+					{
+						continue;
+					}
+					char Key[32];
+					std::snprintf(Key, sizeof(Key), "page:%08x-%08x", View, State);
+					const std::size_t Before = Prefetch.size();
+					AskLater(Key);
+					BattlePagesAsked += Prefetch.size() > Before ? 1 : 0;
+				}
+			}
+		}
+		static constexpr int BattlePagesAhead = 32;
+		int BattlePagesAsked = 0;
+		/** The packets last asked for, by slot: an object made again has others. */
+		std::array<std::shared_ptr<const std::vector<FGearBonePackets>>, FBattleObjects::SlotCount> BattlePacketsAsked{};
 
 		/** A polygon of the stage's or a 3D object's (a gear's) part, a floor shadow, a cloth's triangle or a trail's quad (BattleObjectsDraw.cpp). */
 		void AddBattleObject(FCollector& Into, const FBattleShowFrame& Frame, const FVram& Vram, const FBattleObjectLink& Link)
@@ -7181,14 +8302,183 @@ namespace Xeno
 		}
 
 		/** The frame's polygons in the GPU's order into the scene, projected onto Lines lines, its columns scaled by ColumnScale. */
+		/** A world map sprite drawn as one whole picture (FindMapWholeFrames): the picture, its unit, the anchor's matrix and a part's depth. */
+		struct FMapWhole
+		{
+			const FWholeFrame* Picture = nullptr;
+			float Unit = 0.0f;
+			FGteMatrix Matrix;
+			float Z = 0.0f;
+			bool bDrawn = false;
+		};
+
+		/**
+		 * Whole frames on the world map (12.12.2026): the world map draws a sprite's parts as the field does
+		 * (WorldMapDrawing.cpp, DrawWorldMapSprite: DrawSpriteParts through the sprite's matrix, which is its anchor's),
+		 * so each sprite anchor's parts are turned back into the sprite's own quads - their corners out of view space
+		 * through the inverse of the anchor's matrix, their texels as the packet's TexCoords hold them - and looked up
+		 * by WholeFrameSignature as the field's are. A sprite with a part half-transparent, in a texture window or of a
+		 * finer matrix is drawn from its parts.
+		 */
+		std::unordered_map<uint16, FMapWhole> FindMapWholeFrames(const FVram& Vram, const FWorldMapFrame& Frame)
+		{
+			std::unordered_map<uint16, FMapWhole> Found;
+			if (WholeFrames.Frames.empty() || !Options.bHd || !Options.bHdSprites)
+			{
+				return Found;
+			}
+			std::unordered_map<uint16, std::vector<FSpriteQuad>> Quads;
+			std::unordered_set<uint16> Refused;
+			for (const FWorldMapPolygon& Polygon : Frame.Polygons)
+			{
+				if (Polygon.Layer != EWorldMapLayer::Sprite || Polygon.Anchor == FWorldMapPolygon::NoAnchor)
+				{
+					continue;
+				}
+				if (Polygon.Anchor >= Frame.Anchors.size() || Polygon.CornerCount != 4 || !Polygon.bTextured || Polygon.bSemiTransparent
+					|| Polygon.WindowWidth != 0 || Frame.Anchors[Polygon.Anchor].bFine || Frame.Anchors[Polygon.Anchor].Kind() != EWorldMapAnchorKind::Sprite)
+				{
+					Refused.insert(Polygon.Anchor);
+					continue;
+				}
+				const FGteMatrix& Matrix = Frame.Anchors[Polygon.Anchor].Matrix;
+				// The inverse of the matrix's turn (its entries over One), to take the view corners back to the sprite's own.
+				double M[3][3];
+				for (int Row = 0; Row < 3; ++Row)
+				{
+					for (int Column = 0; Column < 3; ++Column)
+					{
+						M[Row][Column] = static_cast<double>(Matrix.M[Row][Column]) / FGteMatrix::One;
+					}
+				}
+				const double Det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
+					+ M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+				if (std::abs(Det) < 1e-9)
+				{
+					Refused.insert(Polygon.Anchor);
+					continue;
+				}
+				double Inverse[3][3];
+				for (int Row = 0; Row < 3; ++Row)
+				{
+					for (int Column = 0; Column < 3; ++Column)
+					{
+						const int R0 = (Column + 1) % 3, R1 = (Column + 2) % 3, C0 = (Row + 1) % 3, C1 = (Row + 2) % 3;
+						Inverse[Row][Column] = (M[R0][C0] * M[R1][C1] - M[R0][C1] * M[R1][C0]) / Det;
+					}
+				}
+				FSpriteQuad Quad;
+				Quad.Matrix = Matrix;
+				for (std::size_t Corner = 0; Corner < 4; ++Corner)
+				{
+					std::array<double, 3> Moved{};
+					for (int Row = 0; Row < 3; ++Row)
+					{
+						Moved[static_cast<std::size_t>(Row)] = static_cast<double>(Polygon.View[Corner][static_cast<std::size_t>(Row)]) - static_cast<double>(Matrix.T[static_cast<std::size_t>(Row)]);
+					}
+					for (int Row = 0; Row < 3; ++Row)
+					{
+						const double Local = Inverse[Row][0] * Moved[0] + Inverse[Row][1] * Moved[1] + Inverse[Row][2] * Moved[2];
+						Quad.Corners[Corner][static_cast<std::size_t>(Row)] = static_cast<int16>(std::lround(Local));
+					}
+				}
+				Quad.U0 = static_cast<int16>(std::lround(Polygon.TexCoords[0][0]));
+				Quad.U1 = static_cast<int16>(std::lround(Polygon.TexCoords[1][0]));
+				Quad.V0 = static_cast<int16>(std::lround(Polygon.TexCoords[0][1]));
+				Quad.V1 = static_cast<int16>(std::lround(Polygon.TexCoords[2][1]));
+				Quad.TexturePage = Polygon.TexturePage;
+				Quad.Clut = Polygon.Clut;
+				Quad.ColorCode = (Polygon.bRaw ? 1u << 24 : 0u);
+				Quads[Polygon.Anchor].push_back(Quad);
+			}
+			for (auto& [Anchor, List] : Quads)
+			{
+				if (Refused.count(Anchor) != 0 || List.empty())
+				{
+					continue;
+				}
+				std::vector<const FSpriteQuad*> Parts;
+				Parts.reserve(List.size());
+				for (const FSpriteQuad& Quad : List)
+				{
+					Parts.push_back(&Quad);
+				}
+				float Unit = 0.0f;
+				const FWholeFrame* Picture = FindWholeFrame(Vram, Parts, Unit, [&] { return "world map sprite anchor " + std::to_string(Anchor); });
+				if (Picture != nullptr)
+				{
+					Found[Anchor] = {Picture, Unit, List.front().Matrix, static_cast<float>(List.front().Corners[0][2]), false};
+				}
+			}
+			return Found;
+		}
+
+		/** A world map sprite's whole picture (FindMapWholeFrames), drawn where its first part is drawn. */
+		void PushMapWholeFrame(FCollector& Into, const FWorldMapPolygon& First, const FMapWhole& Whole)
+		{
+			const FWholeFrame& Picture = *Whole.Picture;
+			std::array<std::array<float, 3>, 4> View{};
+			for (std::size_t Corner = 0; Corner < 4; ++Corner)
+			{
+				const float X = static_cast<float>((Corner & 1) != 0 ? Picture.X1 : Picture.X0) * Whole.Unit;
+				const float Y = static_cast<float>((Corner & 2) != 0 ? Picture.Y1 : Picture.Y0) * Whole.Unit;
+				for (std::size_t Row = 0; Row < 3; ++Row)
+				{
+					View[Corner][Row] = (static_cast<float>(Whole.Matrix.M[Row][0]) * X + static_cast<float>(Whole.Matrix.M[Row][1]) * Y
+						+ static_cast<float>(Whole.Matrix.M[Row][2]) * Whole.Z) / static_cast<float>(FGteMatrix::One) + static_cast<float>(Whole.Matrix.T[Row]);
+				}
+			}
+			if (!InFront(View, 4))
+			{
+				return;
+			}
+			NextOrder();
+			std::array<FCorner, 4> Quad{};
+			for (std::size_t Corner = 0; Corner < 4; ++Corner)
+			{
+				Quad[Corner].Pos = BattlePlace(View[Corner]);
+				Quad[Corner].Color = {First.Colors[0].R, First.Colors[0].G, First.Colors[0].B};
+				Quad[Corner].U = ((Corner & 1) != 0) != Picture.bMirror ? 1.0f : 0.0f;
+				Quad[Corner].V = (Corner & 2) != 0 ? 1.0f : 0.0f;
+			}
+			FLook Look;
+			const FTexturePage Page = First.bPortRows ? FTexturePage::FromPortAttribute(First.TexturePage) : FTexturePage::FromAttribute(First.TexturePage);
+			const FClutPosition Clut = First.bPortRows ? FClutPosition::FromPortAttribute(First.Clut) : FClutPosition::FromAttribute(First.Clut);
+			SetPage(Look, Page, Clut);
+			Look.Flags = First.bRaw ? FlagRaw : 0.0f;
+			Look.Order = CurrentOrder;
+			Look.Clamp = {0.0f, 0.0f, 1.0f, 1.0f};
+			static const std::array<float, 3> Facing{0.0f, 0.5f, 0.866f};
+			PushPrimitive(Into.Get(EBlend::Opaque, Picture.Picture), Quad, 4, Look, &Facing);
+			++WholeFramesDrawn;
+			if (Dumping2D())
+			{
+				Dump("whole frame world map sprite: %s%s\n", Picture.Picture.c_str(), Picture.bMirror ? " mirrored" : "");
+			}
+		}
+
 		void AddMapScene(FCollector& Into, const FVram& Vram, const FWorldMapFrame& Frame, float Lines = static_cast<float>(WorldMapScreen.Height),
 			float ColumnScale = 1.0f)
 		{
 			BeginMapDrawing(Frame, Lines, ColumnScale);
+			std::unordered_map<uint16, FMapWhole> Whole = FindMapWholeFrames(Vram, Frame);
 			// An untextured semi-transparent polygon blends as the last textured one drawn before it set the GPU.
 			EBlendMode Current = EBlendMode::Average;
 			for (const FWorldMapPolygon& Polygon : Frame.Polygons)
 			{
+				if (Polygon.Layer == EWorldMapLayer::Sprite && !Whole.empty())
+				{
+					const auto At = Whole.find(Polygon.Anchor);
+					if (At != Whole.end())
+					{
+						if (!At->second.bDrawn)
+						{
+							At->second.bDrawn = true;
+							PushMapWholeFrame(Into, Polygon, At->second);
+						}
+						continue;
+					}
+				}
 				if (Polygon.bTextured)
 				{
 					Current = (Polygon.bPortRows ? FTexturePage::FromPortAttribute(Polygon.TexturePage) : FTexturePage::FromAttribute(Polygon.TexturePage)).Blend;
@@ -7555,6 +8845,14 @@ namespace Xeno
 		bool bLazy = false;
 		std::unordered_set<std::string> Ready;
 		std::set<std::string> Wanted;
+		/**
+		 * Pictures asked for ahead of need (a whole frame's group, AskLater), in the order asked: the display loads them
+		 * after and beside what a frame wants now, so a picture a frame waits on is never queued behind a group of
+		 * thousands (13.12.2026: the trial archive is one group of 2067; asked all at once, the first battle's frames
+		 * waited seconds in pieces of the old pack).
+		 */
+		std::vector<std::string> Prefetch;
+		std::unordered_set<std::string> Prefetched;
 		/** Primitives the last builds drew from VRAM while their picture was loading. */
 		int Waiting = 0;
 
@@ -7569,6 +8867,18 @@ namespace Xeno
 			return false;
 		}
 
+		/** A picture likely wanted soon (a group-mate of a whole frame just found): asked for after the frames' own (TakePrefetchTextures). */
+		void AskLater(const std::string& Key)
+		{
+			if (bLazy && Ready.count(Key) == 0 && Wanted.count(Key) == 0 && Prefetched.insert(Key).second)
+			{
+				Prefetch.push_back(Key);
+			}
+		}
+
+		/** How many states of each page's view were built in this scene (PageChangesOften). */
+		std::unordered_map<std::string, int> PageStatesAsked;
+
 		void ForgetReadyPages()
 		{
 			for (auto Entry = Ready.begin(); Entry != Ready.end();)
@@ -7579,6 +8889,12 @@ namespace Xeno
 			{
 				Entry = Entry->rfind("page:", 0) == 0 ? Wanted.erase(Entry) : std::next(Entry);
 			}
+			// The pages asked for ahead of need were the scene's before: the new one's are asked for anew.
+			std::erase_if(Prefetched, [](const std::string& Key) { return Key.rfind("page:", 0) == 0; });
+			std::erase_if(Prefetch, [](const std::string& Key) { return Key.rfind("page:", 0) == 0; });
+			BattlePacketsAsked.fill(nullptr);
+			BattlePagesAsked = 0;
+			PageStatesAsked.clear();
 			// A "page:" picture is the scene's: its texels' kinds go with it.
 			std::erase_if(KindsOf, [](const auto& Entry) { return Entry.first.rfind("page:", 0) == 0; });
 		}
@@ -7988,6 +9304,52 @@ namespace Xeno
 		/** The screen's pixels the field copied into VRAM (FFieldFrame::ScreenInVram), from the display's pictures, into a copy of Vram. */
 		/** Counts the display's pictures given (SetScreenPicture). */
 		uint32 PicturesGiven = 0;
+		/** When each was given, by that count: the display keeps the last ScreensKept of them whole (main.gd, SCREENS_KEPT). */
+		std::unordered_map<int, uint32> PictureGivenAt;
+		static constexpr uint32 ScreensKept = 3;
+
+		/**
+		 * The display's own picture of the screen for a polygon whose texels are the screen's pixels the field copied into
+		 * VRAM (the frozen room of map 155, 24.12.2026: an event shown inside a picture, in 320 x 224 pixels): its key and
+		 * the corners' places in the whole window's picture, and the brightness of the copy. Empty when any corner's texel
+		 * lies outside the copy, or the picture is no longer kept: the VRAM's texels are drawn then.
+		 */
+		std::string ScreenPictureOf(const FFieldFrame& Frame, const FTexturePage& Page, std::array<FCorner, 4>& Corners, std::size_t Count, uint8& Brightness) const
+		{
+			if (!Options.bHd || Page.Depth != ETextureDepth::Direct15 || PictureWidth <= 0 || PictureHeight <= 0)
+			{
+				return {};
+			}
+			for (auto Region = Frame.ScreenInVram.rbegin(); Region != Frame.ScreenInVram.rend(); ++Region)
+			{
+				const auto Given = PictureGivenAt.find(Region->Taken);
+				if (ScreenPictures.count(Region->Taken) == 0 || Given == PictureGivenAt.end() || PicturesGiven - Given->second >= ScreensKept)
+				{
+					continue;
+				}
+				const bool bInside = std::all_of(Corners.begin(), Corners.begin() + static_cast<std::ptrdiff_t>(Count), [&](const FCorner& Corner)
+				{
+					const float X = static_cast<float>(Page.X - Region->Rect.X) + Corner.U, Y = static_cast<float>(Page.Y - Region->Rect.Y) + Corner.V;
+					return X >= 0.0f && Y >= 0.0f && X <= static_cast<float>(Region->Rect.Width) && Y <= static_cast<float>(Region->Rect.Height);
+				});
+				if (!bInside)
+				{
+					continue;
+				}
+				// The picture is the window as shown: the game screen scaled to its height and centred across.
+				const float Scale = static_cast<float>(PictureHeight) / MenuScreenSize.Height;
+				for (std::size_t Corner = 0; Corner < Count; ++Corner)
+				{
+					const float X = static_cast<float>(Region->ScreenX + Page.X - Region->Rect.X) + Corners[Corner].U;
+					const float Y = static_cast<float>(Region->ScreenY + Page.Y - Region->Rect.Y) + Corners[Corner].V;
+					Corners[Corner].U = 0.5f + (X - MenuScreenSize.Width * 0.5f) * Scale / static_cast<float>(PictureWidth);
+					Corners[Corner].V = Y / static_cast<float>(MenuScreenSize.Height);
+				}
+				Brightness = Region->Brightness;
+				return "screen:" + std::to_string(Region->Taken) + ":";
+			}
+			return {};
+		}
 
 		/** Which screen pixels the field's VRAM holds now (0: none the display has given): the regions, their pictures. */
 		uint64 ScreenInVramStamp(const FFieldFrame& Frame) const
@@ -8892,6 +10254,18 @@ namespace Xeno
 		return Out;
 	}
 
+	std::string FSession::PackFramesText(const std::string& Name) const
+	{
+		std::string Inner;
+		std::vector<uint8_t> Text;
+		const std::shared_ptr<const FPackZip> Zip = Impl->PackFrames.empty() ? nullptr : PackZipOf(Impl->PackFrames, Inner);
+		if (Zip == nullptr || !Zip->Read(Inner + "/" + Name, Text))
+		{
+			return {};
+		}
+		return std::string(Text.begin(), Text.end());
+	}
+
 	std::array<std::string, 3> FSession::PackPartRoots() const
 	{
 		return {Impl->PackFrames, Impl->PackGround, Impl->PackWorld};
@@ -9067,6 +10441,12 @@ namespace Xeno
 		return Job;
 	}
 
+	bool FSession::PageChangesOften(const std::string& Key)
+	{
+		// "page:<view>-<state>": the view alone counts its states (map 378's moving surface: 256 of each of two pages).
+		return ++Impl->PageStatesAsked[Key.substr(0, Key.rfind('-'))] > PageStatesKeptWhole;
+	}
+
 	std::vector<uint8_t> FSession::BuildPage(const FPageJob& Job, const FReadPicture& Reader, int& Size)
 	{
 		Size = 256 * PageScale;
@@ -9181,6 +10561,34 @@ namespace Xeno
 	{
 		std::vector<std::string> Out(Impl->Wanted.begin(), Impl->Wanted.end());
 		Impl->Wanted.clear();
+		return Out;
+	}
+
+	bool FSession::PageCurrent(const std::string& Key)
+	{
+		const FVram* SceneVram = Impl->SceneVram();
+		const std::size_t Dash = Key.find('-');
+		if (SceneVram == nullptr || Key.rfind("page:", 0) != 0 || Dash == std::string::npos)
+		{
+			return false;
+		}
+		const uint32 View = static_cast<uint32>(std::strtoul(Key.c_str() + 5, nullptr, 16));
+		Impl->PageStates.erase(View);
+		return Impl->PageState(*SceneVram, View) == static_cast<uint32>(std::strtoul(Key.c_str() + Dash + 1, nullptr, 16));
+	}
+
+	std::vector<std::string> FSession::TakePrefetchTextures()
+	{
+		std::vector<std::string> Out;
+		Out.reserve(Impl->Prefetch.size());
+		for (std::string& Key : Impl->Prefetch)
+		{
+			if (Impl->Ready.count(Key) == 0)
+			{
+				Out.push_back(std::move(Key));
+			}
+		}
+		Impl->Prefetch.clear();
 		return Out;
 	}
 
@@ -9611,7 +11019,79 @@ namespace Xeno
 		return {};
 	}
 
-	std::string FSession::Step(uint16_t Buttons, uint8_t StickX, uint8_t StickY, bool bAnalog)
+	std::string FSession::AddViewInput(float Turn, float Tilt, float Zoom, bool bReset)
+	{
+		FImpl& I = *Impl;
+		if (!I.Loop)
+		{
+			return "no game running";
+		}
+		FFieldViewInput Input;
+		Input.Turn = Turn;
+		Input.Tilt = Tilt;
+		Input.Zoom = Zoom;
+		Input.bReset = bReset;
+		// As Weltall's game screen passes it (GameLoopScreen.cpp, AddViewInput): the field's, else the world map's; each
+		// program leaves it out where its view does not move (a menu, a movie, the map's scenes).
+		if (FFieldProgram* Running = I.Loop->Field())
+		{
+			Running->AddViewInput(Input);
+			return {};
+		}
+		if (FWorldMapProgram* Map = I.Loop->WorldMap())
+		{
+			Map->AddViewInput(Input);
+			return {};
+		}
+		return "no field or world map runs";
+	}
+
+	FViewState FSession::ViewState() const
+	{
+		const FImpl& I = *Impl;
+		FViewState Out;
+		if (!I.Loop)
+		{
+			return Out;
+		}
+		if (const FFieldProgram* Running = I.Loop->Field())
+		{
+			Out.Program = "field";
+			const FFieldPlayerCamera& View = Running->PlayerView();
+			if (const FFieldFrame* Latest = Running->LatestFrame())
+			{
+				Out.bShown = true;
+				Out.Zoom = Latest->ShownOffsets.Zoom;
+				Out.Tilt = Latest->ShownOffsets.Tilt;
+				Out.Turn = Latest->ShownOffsets.Turn;
+			}
+			Out.bGameView = View.ShownView().bGameView;
+			Out.Weight = View.Weight();
+			const FFieldCameraOffsets& Set = I.Session->Settings().Camera;
+			Out.SetZoom = Set.Zoom;
+			Out.SetTilt = Set.Tilt;
+			Out.SetTurn = Set.Turn;
+		}
+		else if (const FWorldMapProgram* Map = I.Loop->WorldMap())
+		{
+			Out.Program = "world map";
+			if (const FWorldMapFrame* Latest = Map->LatestFrame())
+			{
+				Out.bShown = true;
+				Out.Zoom = Latest->ShownOffsets.Zoom;
+				Out.Tilt = Latest->ShownOffsets.Tilt;
+				Out.Turn = Latest->ShownOffsets.Turn;
+				Out.bGameView = Latest->ShownOffsets == FWorldMapCameraOffsets{};
+			}
+			const FWorldMapCameraOffsets& Set = I.Session->Settings().WorldMapCamera;
+			Out.SetZoom = Set.Zoom;
+			Out.SetTilt = Set.Tilt;
+			Out.SetTurn = Set.Turn;
+		}
+		return Out;
+	}
+
+	std::string FSession::Step(uint16_t Buttons, uint8_t StickX, uint8_t StickY, bool bAnalog, uint16_t StickButtons)
 	{
 		FImpl& I = *Impl;
 		if (!I.Loop)
@@ -9620,6 +11100,7 @@ namespace Xeno
 		}
 		FPadState Held;
 		Held.Buttons = Buttons;
+		Held.StickButtons = static_cast<uint16>(StickButtons & Buttons);
 		Held.StickX = StickX;
 		Held.StickY = StickY;
 		Held.bAnalog = bAnalog;
@@ -9711,6 +11192,16 @@ namespace Xeno
 						}
 					}
 					std::shuffle(Members.begin(), Members.end(), I.Tour.Draw);
+					// XENO_TOUR_HERO=<character number> (0 Fei, 1 Elly, 2 Citan, 3 Bart, ...): that character first in every
+					// party when it has joined, the other two drawn as before (to look at one hero's frames).
+					if (const char* Hero = std::getenv("XENO_TOUR_HERO"); Hero != nullptr && *Hero != 0)
+					{
+						const auto Wanted = std::find(Members.begin(), Members.end(), static_cast<uint8>(std::atoi(Hero)));
+						if (Wanted != Members.end())
+						{
+							std::rotate(Members.begin(), Wanted, Wanted + 1);
+						}
+					}
 					std::array<uint8, 3> Party{0xFF, 0xFF, 0xFF};
 					for (std::size_t Slot = 0; Slot < Party.size() && Slot < Members.size(); ++Slot)
 					{
@@ -10352,7 +11843,7 @@ namespace Xeno
 			"battle_tiles", // tiles, lines, screen quads, model polygons, cloths, trails of a battle frame: code carried over, never seen drawn
 			"field_gears", // a gear's model the field draws (Order entries of kind Gear): drawn since 13.11 (AddFieldGears), counted for checks
 			"field_sprite_models", // a spawned child's model (Order entries of kind SpriteModel): drawn since 13.11 (AddFieldSpriteModels), counted for checks
-			"field_scrolled_models", // placed models whose texture coordinates the scripts scroll (ScrolledModels, U or V not 0): drawn unscrolled
+			"field_scrolled_models", // placed models whose texture coordinates the scripts scroll (ScrolledModels, U or V not 0): drawn scrolled since 25.12.2026, counted for checks
 			"field_screen_wave", // the field's screen wave (bScreenWave): drawn since 13.11 (ScreenWave, main.gd), counted for checks
 			"field_draw_clip", // the scene clipped to a part of the screen (DrawClip not the whole 320 x 224): drawn unclipped
 			"field_cover_from_vram", // the picture of the screen drawn from VRAM's picture area (Cover shown, not bScreen): not drawn
@@ -11438,6 +12929,7 @@ namespace Xeno
 				I.AddBattleLink(Into, *Battle, *Battle->Vram, Battle->Order[Index]);
 			}
 			I.EndBattleDrawing();
+			I.AskBattlePages(*Battle->Vram);
 			if (I.GroundDump.FieldScene != -1)
 			{
 				// The lines noted so far are a field map's: a battle's dump starts empty.
@@ -11516,6 +13008,21 @@ namespace Xeno
 				Moved[Model.Object] = &Model;
 			}
 		}
+		// The models whose texture coordinates the scripts scroll (ScrollModelUV: most doors and gates open so, their picture
+		// sliding out of its frame): every corner samples ((u + U) mod 256, (v + V) mod 256), as Weltall's renderer draws them
+		// (FieldFrameGeometry.cpp, AddFieldChangedModels). XENO_WITHOUT_SCROLL=1 (for comparisons): as before 25.12.2026.
+		std::vector<FMdlUv> Scrolls(Scene.Objects.size(), FMdlUv{0, 0});
+		static const bool bWithoutScroll = std::getenv("XENO_WITHOUT_SCROLL") != nullptr;
+		for (const FFieldScrolledModel& Model : Frame->ScrolledModels)
+		{
+			if (Model.Object < Scrolls.size() && !bWithoutScroll)
+			{
+				Scrolls[Model.Object] = FMdlUv{Model.U, Model.V};
+			}
+		}
+		const auto ScrolledUv = [&Scrolls](uint32 Object, const FMdlUv& Own) {
+			return FMdlUv{static_cast<uint8>(Own.U + Scrolls[Object].U), static_cast<uint8>(Own.V + Scrolls[Object].V)};
+		};
 
 		// For a frame report: each polygon's place in the GPU's order, and the polygons left undrawn by why.
 		std::vector<int> OrderOf;
@@ -11663,6 +13170,7 @@ namespace Xeno
 				}
 			}
 		}
+		std::map<std::array<int, 4>, std::array<float, 2>> ScreenCorners;
 		for (std::size_t Number = 0; Number < Scene.Polygons.size(); ++Number)
 		{
 			const FFieldPolygonView& View = Scenery.Polygons[Number];
@@ -11699,8 +13207,9 @@ namespace Xeno
 				const std::array<float, 3>& At = Placed[Number][Corner];
 				Corners[Corner].Pos = ToGodot({At[0] * Laid, At[1] * Laid, At[2] * Laid});
 				Corners[Corner].Color = ColorOf(View.Colors[Traits.bGouraud ? Corner : 0]);
-				Corners[Corner].U = Primitive.Uvs[Corner].U;
-				Corners[Corner].V = Primitive.Uvs[Corner].V;
+				const FMdlUv Uv = ScrolledUv(Polygon.Object, Primitive.Uvs[Corner]);
+				Corners[Corner].U = Uv.U;
+				Corners[Corner].V = Uv.V;
 				Depths[Corner] = At[2];
 			}
 			if (I.Report != nullptr)
@@ -11710,8 +13219,10 @@ namespace Xeno
 			// The ground drawn whole (XENO_GROUND, FGrounds; the field's 07.12.2026): an opaque textured polygon of a chart is
 			// drawn from the chart's picture at its corners' places in the part's own space (as built: a MIMe's moved
 			// vertices keep their texels), while its page is in the state the chart was built from.
+			// (A scrolled model's texels are not the chart's: drawn from its page.)
 			bool bFromChart = false;
-			if (Traits.bTextured && !bSemi && !I.Grounds.Parts.empty() && I.Options.bHd && !I.Pack.empty())
+			const bool bScrolled = Scrolls[Polygon.Object].U != 0 || Scrolls[Polygon.Object].V != 0;
+			if (!bScrolled && Traits.bTextured && !bSemi && !I.Grounds.Parts.empty() && I.Options.bHd && !I.Pack.empty())
 			{
 				const auto* Ground = I.FindGroundOf(I.FieldShape(Part), FImpl::FieldGroundSlot, 0, static_cast<int>(Polygon.Primitive), Vram, Polygon.Page, Polygon.Clut);
 				if (Ground != nullptr)
@@ -11746,6 +13257,51 @@ namespace Xeno
 					if (I.Report != nullptr)
 					{
 						I.DumpPath = "chart " + Ground->Picture;
+					}
+				}
+			}
+			if (!bFromChart && Traits.bTextured && !bSemi && !Frame->ScreenInVram.empty())
+			{
+				std::array<FCorner, 4> OnScreen = Corners;
+				uint8 Brightness = 128;
+				if (const std::string Shown = I.ScreenPictureOf(*Frame, Polygon.Page, OnScreen, Traits.Corners, Brightness); !Shown.empty())
+				{
+					// The game cuts the picture into halves whose texels miss one at the cut (159 beside 160): a corner two
+					// polygons share takes the first one's place, so the window's finer picture shows no break there.
+					for (std::size_t Corner = 0; Corner < Traits.Corners; ++Corner)
+					{
+						const FGteVector& At = Part.Vertices[Primitive.Vertices[Corner]];
+						const auto [Shared, bNew] = ScreenCorners.try_emplace({static_cast<int>(Polygon.Object), At[0], At[1], At[2]}, std::array<float, 2>{OnScreen[Corner].U, OnScreen[Corner].V});
+						if (!bNew && std::abs(Shared->second[0] - OnScreen[Corner].U) * MenuScreenSize.Width < 2.0f && std::abs(Shared->second[1] - OnScreen[Corner].V) * MenuScreenSize.Height < 2.0f)
+						{
+							OnScreen[Corner].U = Shared->second[0];
+							OnScreen[Corner].V = Shared->second[1];
+						}
+					}
+					FLook OnPicture = Look;
+					OnPicture.Clamp = {0.0f, 0.0f, 1.0f, 1.0f};
+					if (Brightness != 128)
+					{
+						OnPicture.Flags = 0.0f;
+						for (std::size_t Corner = 0; Corner < Traits.Corners; ++Corner)
+						{
+							for (std::size_t Channel = 0; Channel < 3; ++Channel)
+							{
+								const int Own = bRaw ? 128 : OnScreen[Corner].Color[Channel];
+								OnScreen[Corner].Color[Channel] = static_cast<uint8_t>(std::min(255, Own * Brightness / 128));
+							}
+						}
+					}
+					PushPrimitive(Into.Get(EBlend::Opaque, Shown), OnScreen, static_cast<int>(Traits.Corners), OnPicture);
+					++I.SceneryHd;
+					bFromChart = true;
+					if (I.Report != nullptr)
+					{
+						I.DumpPath = "the window's picture " + Shown;
+						for (std::size_t Corner = 0; Corner < Traits.Corners; ++Corner)
+						{
+							I.DumpPath += " (" + std::to_string(OnScreen[Corner].U) + "," + std::to_string(OnScreen[Corner].V) + ")";
+						}
 					}
 				}
 			}
@@ -11786,9 +13342,9 @@ namespace Xeno
 				I.Dump(" screen");
 				for (std::size_t Corner = 0; Corner < Traits.Corners; ++Corner)
 				{
-					I.Dump(" (%d,%d uv %d,%d)", View.ScreenX[Corner], View.ScreenY[Corner], Primitive.Uvs[Corner].U, Primitive.Uvs[Corner].V);
+					I.Dump(" (%d,%d uv %d,%d)", View.ScreenX[Corner], View.ScreenY[Corner], ScrolledUv(Polygon.Object, Primitive.Uvs[Corner]).U, ScrolledUv(Polygon.Object, Primitive.Uvs[Corner]).V);
 				}
-				I.Dump(" -> %s\n", I.DumpPath.c_str());
+				I.Dump("%s -> %s\n", bScrolled ? " scrolled" : "", I.DumpPath.c_str());
 			}
 		}
 
@@ -11892,8 +13448,9 @@ namespace Xeno
 				{
 					Corners[Corner].Pos = ToGodot({At[Corner][0], At[Corner][1], At[Corner][2]});
 					Corners[Corner].Color = ColorOf(View.Colors[Traits.bGouraud ? Corner : 0]);
-					Corners[Corner].U = Primitive.Uvs[Corner].U;
-					Corners[Corner].V = Primitive.Uvs[Corner].V;
+					const FMdlUv Uv = ScrolledUv(Polygon.Object, Primitive.Uvs[Corner]);
+					Corners[Corner].U = Uv.U;
+					Corners[Corner].V = Uv.V;
 				}
 				I.PushScenery(Into, Vram, Corners, Traits.Corners, Look, Traits.bTextured, Polygon.Page, Polygon.Clut, EBlend::Opaque);
 				++I.SceneryShadowOnly;
@@ -11948,34 +13505,117 @@ namespace Xeno
 			}
 		}
 		// Whole frames (XENO_WHOLE_FRAMES, WholeFrameSignature): a character whose frame has one is drawn as that picture
-		// where its first piece is drawn, its pieces not; one cut by a wading line, half-transparent, or whose picture is
-		// still loading, from its pieces.
+		// where its first piece is drawn, its pieces not; one whose picture is still loading, from its pieces. One whose
+		// pieces are all half-transparent in one blend (map 243, 24.12.2026: the child Fei as an apparition came in the old
+		// pack's pieces) is drawn whole in that blend, or plainly where its CLUT's colours do not blend; one with both kinds
+		// of pieces or of colours stays in pieces, as in a battle (FindBattleWholeFrames). One cut by a wading line is found by its parts uncut (WadingParts) and its picture shown up to the line.
 		std::vector<const FWholeFrame*> Whole(Frame->Characters.size(), nullptr);
 		std::vector<float> WholeUnit(Frame->Characters.size(), 0.0f);
+		std::vector<float> WholeLine(Frame->Characters.size(), 0.0f);
+		std::vector<EBlend> WholeBlend(Frame->Characters.size(), EBlend::Opaque);
 		if (!WholeFrames.Frames.empty() && I.Options.bHd && I.Options.bHdSprites)
 		{
 			std::vector<std::vector<const FSpriteQuad*>> Parts(Frame->Characters.size());
-			std::vector<bool> bPlain(Frame->Characters.size(), true);
 			for (const FFieldCharacterQuad& Character : Frame->Quads)
 			{
 				if (Character.Character < Frame->Characters.size())
 				{
 					Parts[Character.Character].push_back(&Character.Quad);
-					bPlain[Character.Character] = bPlain[Character.Character] && (Character.Quad.ColorCode >> 25 & 1) == 0;
 				}
 			}
+			// The one way a character's pieces are drawn, or nothing: Opaque or their blend.
+			const auto OneWay = [&Vram](const std::vector<const FSpriteQuad*>& Pieces, EBlend& Way)
+			{
+				std::size_t Semi = 0;
+				for (const FSpriteQuad* Piece : Pieces)
+				{
+					Semi += Piece->ColorCode >> 25 & 1;
+				}
+				Way = EBlend::Opaque;
+				if (Semi == 0)
+				{
+					return true;
+				}
+				const FTexturePage Its = FTexturePage::FromPortAttribute(Pieces.front()->TexturePage);
+				if (Semi != Pieces.size())
+				{
+					return false;
+				}
+				bool bBlends = false, bDoesNot = false;
+				for (const FSpriteQuad* Piece : Pieces)
+				{
+					const FTexturePage Page = FTexturePage::FromPortAttribute(Piece->TexturePage);
+					const FClutPosition Clut = FClutPosition::FromPortAttribute(Piece->Clut);
+					if (Page.Blend != Its.Blend)
+					{
+						return false;
+					}
+					for (int V = std::min<int>(Piece->V0, Piece->V1); V < std::max<int>(Piece->V0, Piece->V1); ++V)
+					{
+						for (int U = std::min<int>(Piece->U0, Piece->U1); U < std::max<int>(Piece->U0, Piece->U1); ++U)
+						{
+							const uint16 Colour = TexelColor(Vram, Page, Clut, U, V);
+							bBlends = bBlends || (Colour & 0x8000) != 0;
+							bDoesNot = bDoesNot || (Colour != 0 && (Colour & 0x8000) == 0);
+						}
+					}
+				}
+				if (bBlends)
+				{
+					Way = BlendOf(Its.Blend);
+				}
+				return !(bBlends && bDoesNot);
+			};
 			for (std::size_t Index = 0; Index < Parts.size(); ++Index)
 			{
 				const FFieldCharacterView& View = Frame->Characters[Index];
-				if (Parts[Index].empty() || View.bOnFloor || View.Clip != ESpriteClip::None || !bPlain[Index])
+				if (Parts[Index].empty() || View.bOnFloor || !OneWay(Parts[Index], WholeBlend[Index]))
 				{
 					continue;
+				}
+				std::vector<FSpriteQuad> Uncut;
+				if (View.Clip != ESpriteClip::None)
+				{
+					if (!FImpl::WadingParts(*Field, View, Parts[Index], Uncut, WholeLine[Index]))
+					{
+						continue;
+					}
+					Parts[Index].clear();
+					for (const FSpriteQuad& Part : Uncut)
+					{
+						Parts[Index].push_back(&Part);
+					}
 				}
 				Whole[Index] = I.FindWholeFrame(Vram, Parts[Index], WholeUnit[Index], [&] { return I.SpriteWho(*Field, View); });
 			}
 		}
-		std::vector<bool> WholeDrawn(Frame->Characters.size(), false);
+		// The whole figures in the game's order, far to near, each at its first piece: a figure's place depends on those
+		// drawn before it (PlacedAt, the depth it is drawn at). The other pieces keep their turns.
+		std::vector<std::size_t> FirstOf(Frame->Characters.size(), QuadCount), Visit(QuadCount), Turns;
+		std::vector<float> PlacedAt(Frame->Characters.size(), 0.0f);
 		for (std::size_t Number = 0; Number < QuadCount; ++Number)
+		{
+			const std::size_t Index = Frame->Quads[Number].Character;
+			Visit[Number] = Number;
+			if (Index < Whole.size() && Whole[Index] != nullptr && FirstOf[Index] == QuadCount)
+			{
+				FirstOf[Index] = Number;
+				Turns.push_back(Number);
+			}
+		}
+		{
+			std::vector<std::size_t> Sorted = Turns;
+			std::stable_sort(Sorted.begin(), Sorted.end(), [&](std::size_t A, std::size_t B)
+			{
+				const FSpriteQuad &One = Frame->Quads[A].Quad, &Two = Frame->Quads[B].Quad;
+				return One.OtIndex != Two.OtIndex ? One.OtIndex > Two.OtIndex : One.Matrix.T[2] > Two.Matrix.T[2];
+			});
+			for (std::size_t Turn = 0; Turn < Turns.size(); ++Turn)
+			{
+				Visit[Turns[Turn]] = Sorted[Turn];
+			}
+		}
+		for (const std::size_t Number : Visit)
 		{
 			const FFieldCharacterQuad& Character = Frame->Quads[Number];
 			if (Character.Character < Whole.size() && Whole[Character.Character] != nullptr)
@@ -11984,22 +13624,331 @@ namespace Xeno
 				const FWholeFrame& Picture = *Whole[Index];
 				++I.SpritePieces;
 				++I.SpriteHd;
-				if (WholeDrawn[Index])
+				if (Number != FirstOf[Index])
 				{
 					continue;
 				}
-				WholeDrawn[Index] = true;
 				// The picture's rectangle in the sprite's own units, through its matrix (ViewPoint's, in floats), as near as
 				// its first piece; its corners as a piece's: top left, top right, bottom left, bottom right.
 				const FSpriteQuad& First = Character.Quad;
 				const float Unit = WholeUnit[Index];
 				const float Z = static_cast<float>(First.Corners[0][2]);
-				const float Nearer = 0.97f - 1e-5f * static_cast<float>(QuadCount - Number);
+				float Nearer = 0.97f - 1e-5f * static_cast<float>(QuadCount - Number);
+				// Its rows that show, in its own pixels: all, or those on the wading line's kept side.
+				float Top = static_cast<float>(Picture.Y0), Bottom = static_cast<float>(Picture.Y1);
+				if (Frame->Characters[Index].Clip == ESpriteClip::KeepAbove)
+				{
+					Bottom = std::min(Bottom, WholeLine[Index] / Unit);
+				}
+				else if (Frame->Characters[Index].Clip == ESpriteClip::KeepBelow)
+				{
+					Top = std::max(Top, WholeLine[Index] / Unit);
+				}
+				if (Bottom <= Top)
+				{
+					continue;
+				}
+				const float High = static_cast<float>(Picture.Y1 - Picture.Y0);
+				// A pose that hangs far below its feet (Elly crouching by the fire, map 25: 17 pixels) meets the floor before
+				// it nearer than those 3 % and lost its boots (23.12.2026): as near as its lowest corners need over a level
+				// floor through its feet. The place told to the shadow pass with the feet (w, 1 = the usual 3 %).
+				constexpr float LowRows = 8.0f;
+				float FeetMark = 1.0f;
+				if (Bottom > LowRows)
+				{
+					const FGteMatrix& Eye = Frame->View.View;
+					const auto Height = [&](float X, float Y)
+					{
+						float Sum = 0.0f;
+						for (std::size_t Row = 0; Row < 3; ++Row)
+						{
+							Sum += static_cast<float>(Eye.M[Row][1]) * ((static_cast<float>(First.Matrix.M[Row][0]) * X + static_cast<float>(First.Matrix.M[Row][1]) * Y
+								+ static_cast<float>(First.Matrix.M[Row][2]) * Z) / static_cast<float>(FGteMatrix::One) + static_cast<float>(First.Matrix.T[Row]));
+						}
+						return Sum;
+					};
+					const float Floor = Height(0.0f, 0.0f);
+					const float Low = std::max(Height(static_cast<float>(Picture.X0) * Unit, Bottom * Unit),
+						Height(static_cast<float>(Picture.X1) * Unit, Bottom * Unit));
+					if (Floor > 0.0f && Low > Floor)
+					{
+						float Needed = std::max(Floor / Low - 0.01f, 0.90f);
+						if (Needed < Nearer)
+						{
+							// Not past what the game draws over it and what stands above the floor: the bar of the Yggdrasil's
+							// mess hides the legs of those sitting behind it (map 75, 24.12.2026). The ground in front of a
+							// low pose is drawn over it too (Elly's fire), so what lies near her feet's level does not count.
+							constexpr float FloorRows = 6.0f;
+							const float Above = Height(0.0f, -FloorRows * Unit);
+							constexpr int32 Columns = 8, Lines = 12;
+							std::array<std::array<float, 3>, (Columns + 1) * (Lines + 1)> Points{};
+							std::array<float, 4> Box{1e30f, -1e30f, 1e30f, -1e30f};
+							for (std::size_t Point = 0; Point < Points.size(); ++Point)
+							{
+								const float X = (static_cast<float>(Picture.X0) + static_cast<float>(Picture.X1 - Picture.X0) * static_cast<float>(Point % (Columns + 1)) / Columns) * Unit;
+								const float Y = (Top + (Bottom - Top) * static_cast<float>(Point / (Columns + 1)) / Lines) * Unit;
+								for (std::size_t Row = 0; Row < 3; ++Row)
+								{
+									Points[Point][Row] = (static_cast<float>(First.Matrix.M[Row][0]) * X + static_cast<float>(First.Matrix.M[Row][1]) * Y
+										+ static_cast<float>(First.Matrix.M[Row][2]) * Z) / static_cast<float>(FGteMatrix::One) + static_cast<float>(First.Matrix.T[Row]);
+								}
+								if (Points[Point][2] > 1.0f)
+								{
+									const float Across = Points[Point][0] / Points[Point][2], Down = Points[Point][1] / Points[Point][2];
+									Box = {std::min(Box[0], Across), std::max(Box[1], Across), std::min(Box[2], Down), std::max(Box[3], Down)};
+								}
+							}
+							for (std::size_t Number2 = 0; Number2 < Placed.size(); ++Number2)
+							{
+								if (PlacedCount[Number2] < 3 || static_cast<int32>(Scenery.Polygons[Number2].Bucket) >= First.OtIndex)
+								{
+									continue;
+								}
+								const std::array<std::array<float, 3>, 4>& At = Placed[Number2];
+								std::array<float, 4> Its{1e30f, -1e30f, 1e30f, -1e30f};
+								bool bAhead = true;
+								for (uint32 Corner = 0; Corner < PlacedCount[Number2]; ++Corner)
+								{
+									bAhead = bAhead && At[Corner][2] > 1.0f;
+									const float Across = At[Corner][0] / At[Corner][2], Down = At[Corner][1] / At[Corner][2];
+									Its = {std::min(Its[0], Across), std::max(Its[1], Across), std::min(Its[2], Down), std::max(Its[3], Down)};
+								}
+								if (!bAhead || Its[0] > Box[1] || Its[1] < Box[0] || Its[2] > Box[3] || Its[3] < Box[2])
+								{
+									continue;
+								}
+								const auto Cross = [](const std::array<float, 3>& A, const std::array<float, 3>& B)
+								{ return std::array<float, 3>{A[1] * B[2] - A[2] * B[1], A[2] * B[0] - A[0] * B[2], A[0] * B[1] - A[1] * B[0]}; };
+								const auto Dot = [](const std::array<float, 3>& A, const std::array<float, 3>& B) { return A[0] * B[0] + A[1] * B[1] + A[2] * B[2]; };
+								for (std::size_t Half = 0; Half + 3 <= PlacedCount[Number2]; ++Half)
+								{
+									// Where the eye's line through a point of the figure meets the triangle, as a share of the way to it.
+									const std::array<float, 3>&A = At[Half], &B = At[Half + 1], &C = At[Half + 2];
+									const std::array<float, 3> BC = Cross(B, C), CA = Cross(C, A), AB = Cross(A, B);
+									const float Volume = Dot(A, BC);
+									for (const std::array<float, 3>& Point : Points)
+									{
+										const float U = Dot(Point, BC), V = Dot(Point, CA), W = Dot(Point, AB);
+										if (Volume == 0.0f || !((U >= 0.0f && V >= 0.0f && W >= 0.0f) || (U <= 0.0f && V <= 0.0f && W <= 0.0f)) || U + V + W == 0.0f)
+										{
+											continue;
+										}
+										const float Share = Volume / (U + V + W);
+										if (Share >= 1.0f || Share + 0.002f <= Needed)
+										{
+											continue;
+										}
+										float Level = 0.0f;
+										for (std::size_t Row = 0; Row < 3; ++Row)
+										{
+											Level += static_cast<float>(Eye.M[Row][1]) * Point[Row] * Share;
+										}
+										if (Level < Above)
+										{
+											Needed = Share + 0.002f;
+										}
+									}
+								}
+							}
+						}
+						if (Needed < Nearer)
+						{
+							Nearer = Needed;
+							FeetMark = Needed;
+						}
+					}
+				}
+				// What the game draws before the figure lies under it, whatever its depth: the headrest of a gear's seat leans
+				// over the pilot (map 186, 24.12.2026: Fei without a head). The figure comes as near as passes it, but not past
+				// what the game draws after it, scenery or another figure, where that hides it now. As above, what lies near
+				// the level of its feet does not count.
+				{
+					constexpr float NearestShare = 0.90f, UpRows = 6.0f;
+					constexpr int32 Across9 = 9, Down25 = 25;
+					const FGteMatrix& Eye = Frame->View.View;
+					const auto PlaceOf = [&](float X, float Y)
+					{
+						std::array<float, 3> At{};
+						for (std::size_t Row = 0; Row < 3; ++Row)
+						{
+							At[Row] = (static_cast<float>(First.Matrix.M[Row][0]) * X + static_cast<float>(First.Matrix.M[Row][1]) * Y
+								+ static_cast<float>(First.Matrix.M[Row][2]) * Z) / static_cast<float>(FGteMatrix::One) + static_cast<float>(First.Matrix.T[Row]);
+						}
+						return At;
+					};
+					const auto LevelOf = [&](const std::array<float, 3>& At, float Share)
+					{ return Share * (static_cast<float>(Eye.M[0][1]) * At[0] + static_cast<float>(Eye.M[1][1]) * At[1] + static_cast<float>(Eye.M[2][1]) * At[2]); };
+					const float Above = LevelOf(PlaceOf(0.0f, -UpRows * Unit), 1.0f);
+					std::array<std::array<float, 3>, Across9 * Down25> Points{};
+					std::array<float, 4> Box{1e30f, -1e30f, 1e30f, -1e30f};
+					bool bBefore = true;
+					float Depth = 0.0f;
+					const auto Widen = [](std::array<float, 4>& Into4, const std::array<float, 3>& At)
+					{
+						const float Across = At[0] / At[2], Down = At[1] / At[2];
+						Into4 = {std::min(Into4[0], Across), std::max(Into4[1], Across), std::min(Into4[2], Down), std::max(Into4[3], Down)};
+					};
+					for (std::size_t Point = 0; Point < Points.size(); ++Point)
+					{
+						Points[Point] = PlaceOf((static_cast<float>(Picture.X0) + static_cast<float>(Picture.X1 - Picture.X0) * static_cast<float>(Point % Across9) / (Across9 - 1)) * Unit,
+							(Top + (Bottom - Top) * static_cast<float>(Point / Across9) / (Down25 - 1)) * Unit);
+						bBefore = bBefore && Points[Point][2] > 1.0f;
+						if (bBefore)
+						{
+							Widen(Box, Points[Point]);
+							Depth = std::max(Depth, Points[Point][2]);
+						}
+					}
+					const auto Apart = [&Box](const std::array<float, 4>& Its) { return Its[0] > Box[1] || Its[1] < Box[0] || Its[2] > Box[3] || Its[3] < Box[2]; };
+					// The shares of the way to the figure's points at which the polygons drawn before it (or after it) meet the lines of sight.
+					const auto EachShare = [&](bool bEarlier, const auto& Take)
+					{
+						for (std::size_t Number2 = 0; Number2 < Placed.size(); ++Number2)
+						{
+							const int32 Its = static_cast<int32>(Scenery.Polygons[Number2].Bucket);
+							if (PlacedCount[Number2] < 3 || (bEarlier ? Its <= First.OtIndex : Its >= First.OtIndex))
+							{
+								continue;
+							}
+							const std::array<std::array<float, 3>, 4>& At = Placed[Number2];
+							std::array<float, 4> Around{1e30f, -1e30f, 1e30f, -1e30f};
+							float Closest = 1e30f;
+							for (uint32 Corner = 0; Corner < PlacedCount[Number2]; ++Corner)
+							{
+								Closest = std::min(Closest, At[Corner][2]);
+								if (Closest > 1.0f)
+								{
+									Widen(Around, At[Corner]);
+								}
+							}
+							if (Closest <= 1.0f || Closest * LaidScale[Number2] >= Depth || Apart(Around))
+							{
+								continue;
+							}
+							const auto Cross = [](const std::array<float, 3>& A, const std::array<float, 3>& B)
+							{ return std::array<float, 3>{A[1] * B[2] - A[2] * B[1], A[2] * B[0] - A[0] * B[2], A[0] * B[1] - A[1] * B[0]}; };
+							const auto Dot = [](const std::array<float, 3>& A, const std::array<float, 3>& B) { return A[0] * B[0] + A[1] * B[1] + A[2] * B[2]; };
+							for (std::size_t Half = 0; Half + 3 <= PlacedCount[Number2]; ++Half)
+							{
+								const std::array<float, 3>&A = At[Half], &B = At[Half + 1], &C = At[Half + 2];
+								const std::array<float, 3> BC = Cross(B, C), CA = Cross(C, A), AB = Cross(A, B);
+								const float Volume = Dot(A, BC);
+								for (const std::array<float, 3>& Point : Points)
+								{
+									const float U = Dot(Point, BC), V = Dot(Point, CA), W = Dot(Point, AB);
+									if (Volume == 0.0f || !((U >= 0.0f && V >= 0.0f && W >= 0.0f) || (U <= 0.0f && V <= 0.0f && W <= 0.0f)) || U + V + W == 0.0f)
+									{
+										continue;
+									}
+									const float Share = Volume / (U + V + W);
+									Take(Share * LaidScale[Number2], LevelOf(Point, Share) < Above);
+								}
+							}
+						}
+					};
+					float Past = Nearer;
+					if (bBefore)
+					{
+						EachShare(true, [&](float Share, bool bHigh) { if (bHigh && Share > NearestShare && Share - 0.004f < Past) { Past = std::max(Share - 0.004f, NearestShare); } });
+					}
+					if (Past < Nearer)
+					{
+						float Kept = 0.0f;
+						EachShare(false, [&](float Share, bool bHigh) { if (bHigh && Share < Nearer && Share + 0.002f > Kept) { Kept = Share + 0.002f; } });
+						std::vector<std::array<float, 4>> Around(Frame->Characters.size(), std::array<float, 4>{1e30f, -1e30f, 1e30f, -1e30f});
+						std::vector<float> Its(Frame->Characters.size(), 1e30f);
+						for (const FFieldCharacterQuad& Other : Frame->Quads)
+						{
+							if (Other.Character == Index || Other.Character >= Around.size() || Frame->Characters[Other.Character].bOnFloor || Other.Quad.OtIndex > First.OtIndex)
+							{
+								continue;
+							}
+							for (std::size_t Corner = 0; Corner < 4; ++Corner)
+							{
+								const auto At = ViewPoint(Other.Quad.Matrix, Other.Quad.Corners[Corner]);
+								const std::array<float, 3> There{static_cast<float>(At[0]), static_cast<float>(At[1]), static_cast<float>(At[2])};
+								if (There[2] > 1.0f)
+								{
+									Widen(Around[Other.Character], There);
+									Its[Other.Character] = std::min(Its[Other.Character], There[2]);
+								}
+							}
+						}
+						for (std::size_t Other = 0; Other < Around.size(); ++Other)
+						{
+							if (Its[Other] < Depth && !Apart(Around[Other]))
+							{
+								Kept = std::max(Kept, 0.97f * Its[Other] / Depth + 0.002f);
+							}
+						}
+						Past = std::max(Past, Kept);
+						if (Past < Nearer)
+						{
+							Nearer = Past;
+							FeetMark = Past;
+						}
+					}
+					// Nor past what the game draws after it within those usual 3 %: with a far camera they are more than a table
+					// or a chair's back (map 162, 24.12.2026: officers and Elly before the table they sit behind). It goes back
+					// towards where it stands, but not behind the floor, what the game draws before it or a figure drawn before it.
+					if (bBefore && FeetMark == 1.0f)
+					{
+						float Behind = 0.0f;
+						EachShare(false, [&](float Share, bool bHigh)
+						{
+							if (bHigh && Share < 1.0f && Share > Nearer - 0.002f)
+							{
+								Behind = std::max(Behind, Share + std::min(0.002f, 0.5f * (1.0f - Share)));
+							}
+						});
+						if (Behind > Nearer)
+						{
+							float Under = 0.9999f;
+							const auto Limit = [&](float Share) { if (Share > Nearer) { Under = std::min(Under, Share - 0.001f); } };
+							EachShare(true, [&](float Share, bool) { Limit(Share); });
+							EachShare(false, [&](float Share, bool bHigh) { if (!bHigh) { Limit(Share); } });
+							std::vector<std::array<float, 4>> Around(Frame->Characters.size(), std::array<float, 4>{1e30f, -1e30f, 1e30f, -1e30f});
+							std::vector<float> Its(Frame->Characters.size(), 1e30f);
+							for (const FFieldCharacterQuad& Other : Frame->Quads)
+							{
+								if (Other.Character == Index || Other.Character >= Around.size() || Frame->Characters[Other.Character].bOnFloor || Other.Quad.OtIndex < First.OtIndex)
+								{
+									continue;
+								}
+								for (std::size_t Corner = 0; Corner < 4; ++Corner)
+								{
+									const auto At = ViewPoint(Other.Quad.Matrix, Other.Quad.Corners[Corner]);
+									const std::array<float, 3> There{static_cast<float>(At[0]), static_cast<float>(At[1]), static_cast<float>(At[2])};
+									if (There[2] > 1.0f && (Other.Quad.OtIndex > First.OtIndex || There[2] > Depth))
+									{
+										Widen(Around[Other.Character], There);
+										Its[Other.Character] = std::min(Its[Other.Character], There[2]);
+									}
+								}
+							}
+							for (std::size_t Other = 0; Other < Around.size(); ++Other)
+							{
+								if (Its[Other] < 1e30f && !Apart(Around[Other]))
+								{
+									Under = std::min(Under, (PlacedAt[Other] > 0.0f ? PlacedAt[Other] : 0.97f * Its[Other]) / Depth - 0.0005f);
+								}
+							}
+							const float Back = std::min(Behind, Under) - 2e-6f * static_cast<float>(QuadCount - Number);
+							if (Back > Nearer)
+							{
+								Nearer = Back;
+								FeetMark = Back;
+							}
+						}
+					}
+					PlacedAt[Index] = Nearer * Depth;
+				}
 				std::array<FCorner, 4> Quad{};
+				const float Glide = Picture.bGlides ? I.GlideOf(Frame->Characters[Index].BlendKey, Picture, static_cast<int64_t>(Frame->Tick)) : 0.0f;
 				for (std::size_t Corner = 0; Corner < 4; ++Corner)
 				{
 					const float X = static_cast<float>((Corner & 1) != 0 ? Picture.X1 : Picture.X0) * Unit;
-					const float Y = static_cast<float>((Corner & 2) != 0 ? Picture.Y1 : Picture.Y0) * Unit;
+					const float Y = (((Corner & 2) != 0 ? Bottom : Top) + Glide) * Unit;
 					std::array<float, 3> At{};
 					for (std::size_t Row = 0; Row < 3; ++Row)
 					{
@@ -12013,24 +13962,32 @@ namespace Xeno
 					}
 					Quad[Corner].Color = {static_cast<uint8_t>(First.ColorCode), static_cast<uint8_t>(First.ColorCode >> 8), static_cast<uint8_t>(First.ColorCode >> 16)};
 					Quad[Corner].U = ((Corner & 1) != 0) != Picture.bMirror ? 1.0f : 0.0f;
-					Quad[Corner].V = (Corner & 2) != 0 ? 1.0f : 0.0f;
+					Quad[Corner].V = (((Corner & 2) != 0 ? Bottom : Top) - static_cast<float>(Picture.Y0)) / High;
 				}
 				FLook Look;
 				SetPage(Look, FTexturePage::FromPortAttribute(First.TexturePage), FClutPosition::FromPortAttribute(First.Clut));
-				Look.Flags = (First.ColorCode >> 24 & 1) != 0 ? FlagRaw : 0.0f;
+				// A blending figure (a hologram, map 509, 25.12.2026) says so to the display too: without the flag it was drawn opaque.
+				Look.Flags = ((First.ColorCode >> 24 & 1) != 0 ? FlagRaw : 0.0f) + (WholeBlend[Index] != EBlend::Opaque ? FlagSemi : 0.0f);
 				Look.Order = I.CurrentOrder;
 				Look.Clamp = {0.0f, 0.0f, 1.0f, 1.0f};
 				if (Feet[Index][3] > 0.0f)
 				{
 					Look.Area = Feet[Index];
+					Look.Area[3] = FeetMark;
 				}
 				static const std::array<float, 3> Facing{0.0f, 0.5f, 0.866f};
-				PushPrimitive(Into.Get(EBlend::Opaque, Picture.Picture), Quad, 4, Look, &Facing);
+				PushPrimitive(Into.Get(WholeBlend[Index], Picture.Picture), Quad, 4, Look, &Facing);
 				++I.WholeFramesDrawn;
 				if (I.Report != nullptr)
 				{
 					I.Report->Who = I.SpriteWho(*Field, Frame->Characters[Index]);
-					I.Dump("whole frame %s: %s%s\n", I.Report->Who.c_str(), Picture.Picture.c_str(), Picture.bMirror ? " mirrored" : "");
+					I.Dump("whole frame %s: %s%s, blend %d, nearer %.3f, rows %.1f to %.1f of %d to %d, bucket %d, corners", I.Report->Who.c_str(), Picture.Picture.c_str(), Picture.bMirror ? " mirrored" : "",
+						static_cast<int>(WholeBlend[Index]), static_cast<double>(Nearer), static_cast<double>(Top), static_cast<double>(Bottom), Picture.Y0, Picture.Y1, static_cast<int>(First.OtIndex));
+					for (const FCorner& Corner : Quad)
+					{
+						I.Dump(" (%.5f,%.5f,%.5f)", static_cast<double>(Corner.Pos[0]), static_cast<double>(Corner.Pos[1]), static_cast<double>(Corner.Pos[2]));
+					}
+					I.Dump(" flags %d\n", static_cast<int>(Look.Flags));
 				}
 				continue;
 			}
@@ -12071,6 +14028,141 @@ namespace Xeno
 					I.Dump(" (%g,%g,%g)", At[0], At[1], At[2]);
 				}
 				I.Dump(" -> %s\n", I.DumpPath.c_str());
+			}
+		}
+		// The showcase (FImpl::FShowcase): the leader is the sprite made from the party's first file, drawn whole this frame.
+		if (!I.Showcase.Signatures.empty())
+		{
+			FImpl::FShowcase& Show = I.Showcase;
+			const FEventContext& Context = Field->Runtime().Context();
+			const FFieldSprites& Sprites = Field->Runtime().Sprites();
+			const FFieldCharacterQuad* Leader = nullptr;
+			float LeaderUnit = 0.0f;
+			for (const FFieldCharacterQuad& Character : Frame->Quads)
+			{
+				if (Character.Character >= Frame->Characters.size() || Whole[Character.Character] == nullptr)
+				{
+					continue;
+				}
+				const FFieldCharacterView& View = Frame->Characters[Character.Character];
+				const FSprite* Sprite = View.bOnFloor ? nullptr : Sprites.SpriteOf(static_cast<int>(View.BlendKey >> KeyShift));
+				if (Sprite != nullptr && Context.PartySprites != nullptr && Sprite->PrimaryFile == &Context.PartySprites->Buffer(0))
+				{
+					Leader = &Character;
+					LeaderUnit = WholeUnit[Character.Character];
+					break;
+				}
+			}
+			// World to view (FFieldView::View) and back, in floats.
+			const FGteMatrix& ViewMatrix = Frame->View.View;
+			double A[3][3], Back[3][3];
+			for (int Row = 0; Row < 3; ++Row)
+			{
+				for (int Column = 0; Column < 3; ++Column)
+				{
+					A[Row][Column] = static_cast<double>(ViewMatrix.M[Row][Column]) / FGteMatrix::One;
+				}
+			}
+			const double Det = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0])
+				+ A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+			const bool bTurns = std::abs(Det) > 1e-9;
+			for (int Row = 0; bTurns && Row < 3; ++Row)
+			{
+				for (int Column = 0; Column < 3; ++Column)
+				{
+					const int R0 = (Column + 1) % 3, R1 = (Column + 2) % 3, C0 = (Row + 1) % 3, C1 = (Row + 2) % 3;
+					Back[Row][Column] = (A[R0][C0] * A[R1][C1] - A[R0][C1] * A[R1][C0]) / Det;
+				}
+			}
+			if (Leader != nullptr)
+			{
+				Show.Matrix = Leader->Quad.Matrix;
+				Show.Unit = LeaderUnit;
+				Show.Z = static_cast<float>(Leader->Quad.Corners[0][2]);
+				Show.ColorCode = Leader->Quad.ColorCode;
+				Show.TexturePage = Leader->Quad.TexturePage;
+				Show.Clut = Leader->Quad.Clut;
+				Show.bSeen = true;
+				if (Show.bPlace && bTurns)
+				{
+					// Where he stands, in the world; a step of 28 of his pixels to the right of the screen, a row 140 behind (far enough for the row in front not to hide it),
+					// both kept level (the world's second axis is its height).
+					const double Scale = std::sqrt(static_cast<double>(Show.Matrix.M[0][0]) * Show.Matrix.M[0][0] + static_cast<double>(Show.Matrix.M[1][0]) * Show.Matrix.M[1][0]
+						+ static_cast<double>(Show.Matrix.M[2][0]) * Show.Matrix.M[2][0]) / FGteMatrix::One * static_cast<double>(Show.Unit);
+					const double Here[3] = {static_cast<double>(Show.Matrix.T[0] - ViewMatrix.T[0]), static_cast<double>(Show.Matrix.T[1] - ViewMatrix.T[1]),
+						static_cast<double>(Show.Matrix.T[2] - ViewMatrix.T[2])};
+					for (int Row = 0; Row < 3; ++Row)
+					{
+						Show.Base[static_cast<std::size_t>(Row)] = static_cast<float>(Back[Row][0] * Here[0] + Back[Row][1] * Here[1] + Back[Row][2] * Here[2]);
+						Show.Step[static_cast<std::size_t>(Row)] = static_cast<float>(Back[Row][0] * 28.0 * Scale);
+						Show.Row[static_cast<std::size_t>(Row)] = static_cast<float>(Back[Row][2] * 140.0 * Scale);
+					}
+					const float StepLong = std::sqrt(Show.Step[0] * Show.Step[0] + Show.Step[1] * Show.Step[1] + Show.Step[2] * Show.Step[2]);
+					const float RowLong = std::sqrt(Show.Row[0] * Show.Row[0] + Show.Row[1] * Show.Row[1] + Show.Row[2] * Show.Row[2]);
+					Show.Step[1] = Show.Row[1] = 0.0f;
+					const float StepLevel = std::sqrt(Show.Step[0] * Show.Step[0] + Show.Step[2] * Show.Step[2]);
+					const float RowLevel = std::sqrt(Show.Row[0] * Show.Row[0] + Show.Row[2] * Show.Row[2]);
+					for (std::size_t Axis = 0; Axis < 3; Axis += 2)
+					{
+						Show.Step[Axis] *= StepLevel > 1e-6f ? StepLong / StepLevel : 0.0f;
+						Show.Row[Axis] *= RowLevel > 1e-6f ? RowLong / RowLevel : 0.0f;
+					}
+					Show.bPlace = false;
+					Show.bPlaced = true;
+					std::fprintf(stderr, "showcase: %zu pictures placed at the world's %g %g %g, a step %g %g %g, a row %g %g %g\n", Show.Signatures.size(),
+						Show.Base[0], Show.Base[1], Show.Base[2], Show.Step[0], Show.Step[1], Show.Step[2], Show.Row[0], Show.Row[1], Show.Row[2]);
+				}
+			}
+			constexpr std::size_t PerRow = 8;
+			for (std::size_t Number = 0; Show.bPlaced && Show.bSeen && Number < Show.Signatures.size(); ++Number)
+			{
+				const auto Found = WholeFrames.Frames.find(Show.Signatures[Number]);
+				if (Found == WholeFrames.Frames.end() || Found->second.Picture.find("-t") != std::string::npos || !I.IsReady(Found->second.Picture))
+				{
+					continue;	// not in the archive, recoloured by a table (its guide comes from the sprite's own parts), or loading
+				}
+				const FWholeFrame& Picture = Found->second;
+				const float Along = static_cast<float>(Number % PerRow + 1), Behind = static_cast<float>(Number / PerRow);
+				double Place[3], Origin[3];
+				for (std::size_t Axis = 0; Axis < 3; ++Axis)
+				{
+					Place[Axis] = static_cast<double>(Show.Base[Axis] + Show.Step[Axis] * Along + Show.Row[Axis] * Behind);
+				}
+				for (int Row = 0; Row < 3; ++Row)
+				{
+					Origin[Row] = A[Row][0] * Place[0] + A[Row][1] * Place[1] + A[Row][2] * Place[2] + static_cast<double>(ViewMatrix.T[Row]);
+				}
+				if (Origin[2] < 16.0)
+				{
+					continue;	// behind the camera
+				}
+				std::array<FCorner, 4> Quad{};
+				for (std::size_t Corner = 0; Corner < 4; ++Corner)
+				{
+					const float X = static_cast<float>((Corner & 1) != 0 ? Picture.X1 : Picture.X0) * Show.Unit;
+					const float Y = static_cast<float>((Corner & 2) != 0 ? Picture.Y1 : Picture.Y0) * Show.Unit;
+					std::array<float, 3> At{};
+					for (std::size_t Row = 0; Row < 3; ++Row)
+					{
+						At[Row] = (static_cast<float>(Show.Matrix.M[Row][0]) * X + static_cast<float>(Show.Matrix.M[Row][1]) * Y
+							+ static_cast<float>(Show.Matrix.M[Row][2]) * Show.Z) / static_cast<float>(FGteMatrix::One) + static_cast<float>(Origin[Row]);
+					}
+					Quad[Corner].Pos = ToGodot(At);
+					for (float& Axis : Quad[Corner].Pos)
+					{
+						Axis *= 0.97f;
+					}
+					Quad[Corner].Color = {static_cast<uint8_t>(Show.ColorCode), static_cast<uint8_t>(Show.ColorCode >> 8), static_cast<uint8_t>(Show.ColorCode >> 16)};
+					Quad[Corner].U = ((Corner & 1) != 0) != Picture.bMirror ? 1.0f : 0.0f;
+					Quad[Corner].V = (Corner & 2) != 0 ? 1.0f : 0.0f;
+				}
+				FLook Look;
+				SetPage(Look, FTexturePage::FromPortAttribute(Show.TexturePage), FClutPosition::FromPortAttribute(Show.Clut));
+				Look.Flags = (Show.ColorCode >> 24 & 1) != 0 ? FlagRaw : 0.0f;
+				Look.Order = I.CurrentOrder;
+				Look.Clamp = {0.0f, 0.0f, 1.0f, 1.0f};
+				static const std::array<float, 3> Facing{0.0f, 0.5f, 0.866f};
+				PushPrimitive(Into.Get(EBlend::Opaque, Picture.Picture), Quad, 4, Look, &Facing);
 			}
 		}
 		if (I.Report != nullptr)
@@ -12341,6 +14433,7 @@ namespace Xeno
 		}
 		I.PatchedStamp = 0;
 		++I.PicturesGiven;
+		I.PictureGivenAt[Taken] = I.PicturesGiven;
 		I.PictureWidth = Width;
 		I.PictureHeight = Height;
 	}
@@ -12728,6 +14821,34 @@ namespace Xeno
 				Out.EnemiesLeft += bShown && (Status & 0xC000) == 0 ? 1 : 0;
 			}
 			Out.bCanWin = Context.End == BattleEnd::Running && Out.EnemiesLeft > 0;
+			Out.Acting = Context.Party.Actor;
+			Out.MenuState = Context.Party.MenuState;
+			Out.MenuDepth = Context.Party.Depth;
+			{
+				const FBattleEventWork& Event = Context.Event;
+				const std::size_t Self = Event.Run.Actor;
+				int Code = -1, At = -1, Wait = 0;
+				if (Self < Event.Records.size() && Event.Records[Self].Running < Event.Records[Self].Pcs.size())
+				{
+					At = Event.Records[Self].Pcs[Event.Records[Self].Running];
+					Wait = Event.Records[Self].WaitCount;
+					const std::size_t Offset = Event.CodeOffset + static_cast<std::size_t>(At);
+					Code = Offset < Event.Script.size() ? Event.Script[Offset] : -1;
+				}
+				char Line[256];
+				std::snprintf(Line, sizeof(Line), "end %d story %d done %d ended %d actors %d; turn %d pc %d actor %d; script routine %d pc %d actor %d at %x code %02x wait %d message %d key %d; event %d played %d",
+					static_cast<int>(Context.End), Context.bEventBattle ? 1 : 0, Event.bDone ? 1 : 0, Event.Requests.bEndedBattle ? 1 : 0, static_cast<int>(Event.ActorCount),
+					Context.Turn.bRunning ? 1 : 0, static_cast<int>(Context.Turn.Pc), static_cast<int>(Context.TurnActor), static_cast<int>(Event.Run.Routine), static_cast<int>(Event.Run.Pc),
+					static_cast<int>(Self), At, Code & 0xFF, Wait, Event.bMessageShown ? 1 : 0, Event.bKeyWait ? 1 : 0, static_cast<int>(Context.Party.Event), Context.bActionsPlayed ? 1 : 0);
+				Out.Where = Line;
+			}
+			Out.Buttons = Context.Party.ButtonCount;
+			Out.ApLeft = Context.Party.ApLeft;
+			for (std::size_t Slot = FBattleContext::PartySlotCount; Slot < FBattleContext::SlotCount; ++Slot)
+			{
+				const FBattleCombatant& Enemy = Context.Combatants[Slot];
+				Out.EnemyHp.push_back(!Context.InBattle[Slot] ? -1 : Context.Slots[Slot].InGear != 0 ? static_cast<int>(Enemy.GearPart.Hp) : static_cast<int>(Enemy.Hp));
+			}
 		}
 		Out.Gold = State.Gold();
 		for (const uint8 Character : State.Party())
@@ -12840,6 +14961,21 @@ namespace Xeno
 			SetTurbo(static_cast<int>(Rate));
 			return {};
 		}
+		if (Verb == "showcase")
+		{
+			// Not a cheat: nothing of the game changes, pictures are drawn into the scene. No signature: off.
+			I.Showcase = {};
+			for (std::size_t At = 1; At < Words.size(); ++At)
+			{
+				const unsigned long long Signature = std::strtoull(Words[At].c_str(), nullptr, 16);
+				if (Signature != 0)
+				{
+					I.Showcase.Signatures.push_back(static_cast<uint64>(Signature));
+				}
+			}
+			I.Showcase.bPlace = !I.Showcase.Signatures.empty();
+			return {};
+		}
 		if (!I.Session || !I.Loop || I.bObserved)
 		{
 			return "no game running";
@@ -12886,6 +15022,26 @@ namespace Xeno
 			{
 				return Now.bInBattle ? "the battle's end is already decided" : "not in a battle";
 			}
+			// Not over an open list, a target's choice or Billy's ammunition window (25.12.2026, DEBUG.md 20): the game itself
+			// never ends a battle there. A list then takes no press any more (each reads as Over) and stays for good; the
+			// ammunition's work is freed while its window is still the list shown, and the HUD stops the game (ListNotMade).
+			// The shell closes the menu (Cancel) and asks again.
+			if (const auto& Menu = I.Loop->Battle()->Runtime().Context().Party; true)
+			{
+				bool bOpen = Menu.bAmmunitionShown || Menu.ListWindow != 0;
+				// The attack mode too (on foot 5 and 100, in a gear 19h and 65h): its playback has begun, and only Cancel or the
+				// attack carried out ends it (25.12.2026, DEBUG.md 23: Chu-Chu's story battle never ended).
+				bOpen = bOpen || (Menu.Depth > 0 && (Menu.MenuState == 5 || Menu.MenuState == 100 || Menu.MenuState == 0x19 || Menu.MenuState == 0x65));
+				for (std::size_t At = 0; At < Menu.Depth && At < Menu.Routines.size(); ++At)
+				{
+					const EBattlePartyRoutine Routine = Menu.Routines[At].Routine;
+					bOpen = bOpen || (Routine >= EBattlePartyRoutine::ItemMenu && Routine <= EBattlePartyRoutine::StartAttack);
+				}
+				if (bOpen)
+				{
+					return "a battle menu is open";
+				}
+			}
 			// The core gives the battle's context read-only; it is the program's own (not const), written as the battle's damage
 			// writes a felled enemy (ApplyBattleResults: HP 0, the knocked-out bit; a gear's part likewise and the pilot's bit),
 			// then the game's own end check (CheckBattleEnd) finds the battle won. The game then plays its victory: the rewards
@@ -12931,6 +15087,59 @@ namespace Xeno
 			}
 			return -1;
 		};
+		if (Verb == "party")
+		{
+			// party:<hero>:<hero>:<hero> (14.12.2026: to look at any hero in a battle from any save - the user has none with
+			// Elly in the party): the three slots' characters, each a name as the game shows it or a number (0 Fei, 1 Elly,
+			// 2 Citan, 3 Bart, 4 Billy, 5 Rico, 6 Emeralda, 7 Chu-Chu, 8 Maria); "-" or nothing keeps a slot's character.
+			// All on foot. The next battle is set up with them; the field's own figures change as a map loads.
+			std::array<uint8, 3> Party = State.Party();
+			for (std::size_t Slot = 0; Slot < 3; ++Slot)
+			{
+				const std::string Name = Word(Slot + 1);
+				if (Name.empty() || Name == "-")
+				{
+					continue;
+				}
+				const int Hero = HeroOf(Name);
+				if (Hero < 0)
+				{
+					return "party:<hero>:<hero>:<hero> (a name as the game shows it, or a number 0-8; - keeps the slot)";
+				}
+				Party[Slot] = static_cast<uint8>(Hero);
+			}
+			for (std::size_t Slot = 0; Slot < 3; ++Slot)
+			{
+				for (std::size_t Other = Slot + 1; Other < 3; ++Other)
+				{
+					if (Party[Slot] < FGameState::CharacterCount && Party[Slot] == Party[Other])
+					{
+						return "party: one character in two slots";
+					}
+				}
+			}
+			// A battle takes of the party only who has joined and is offered by the menus (BattleSetup.cpp, ChooseParty):
+			// both marks are set for the three, or a hero the story has not brought yet is left out of the battle.
+			uint16 Marks = 0;
+			for (const uint8 Character : Party)
+			{
+				Marks |= Character < FGameState::CharacterCount ? static_cast<uint16>(1u << Character) : 0;
+			}
+			State.SetJoinedCharacters(static_cast<uint16>(State.JoinedCharacters() | Marks));
+			State.SetMenuCharacters(static_cast<uint16>(State.MenuCharacters() | Marks));
+			State.SetParty(Party);
+			for (int Slot = 0; Slot < 3; ++Slot)
+			{
+				State.SetPartySlotInGear(Slot, 0);
+			}
+			if (FFieldProgram* Running = I.Loop ? I.Loop->Field() : nullptr)
+			{
+				// The field keeps the party itself and writes it into the game's state every frame
+				// (FieldFrameVariables.cpp, UpdateFieldFrameVariables): without this the next frame put the old party back.
+				Running->Runtime().Context().PartyCharacters = Party;
+			}
+			return {};
+		}
 		int64_t Amount = 0;
 		if (Verb == "money" || Verb == "money+")
 		{

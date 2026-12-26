@@ -23,7 +23,7 @@ Both go inside the `port/` folder, where `bridge/CMakeLists.txt` expects them (b
 
 1. **Weltall** (the open game core, MIT) - <https://github.com/Roman215/Weltall>, tag `v1.0.3`,
    commit `03452af61707b574c310cad2ba057d3577d10a30`, cloned into `port/weltall/`.
-   The port's own changes to it are in `port/patches/weltall/` (four patches, applied with `git am`).
+   The port's own changes to it are in `port/patches/weltall/` (five patches, applied with `git am`).
 2. **godot-cpp** - <https://github.com/godotengine/godot-cpp>, tag `godot-4.5-stable`
    (commit `e83fd0904c13356ed1d4c3d09f8bb9132bdc6b77`), cloned into `port/bridge/godot-cpp/`.
    The extension is built against the 4.5 API and loads in Godot 4.7.2 (`compatibility_minimum = "4.5"`).
@@ -45,12 +45,14 @@ What the patches do (all are off unless the bridge turns them on):
 - `0003` - a watcher hook for the story sweep tool (tests/support code).
 - `0004` - the sound session can start from a disc the host has identified itself (needed to run the translation
   from one image).
+- `0006` - a battle won from outside (the F4 cheat) over an attack begun ends cleanly; a sprite's blend (a hologram's) is
+  given back when a save is loaded.
 - `0005` - a host-supplied "disc not found" line under the disc prompt, in the disc's own text codes.
 
 There is no `0001` in the folder: the author's first local commit only split four over-long string literals in
 Weltall's own test files (`Tests/WeltallCore/WorldMap/WorldMap{Frame,Tick}OracleTests.cpp`, MSVC error C2026). The
 bridge does not compile those files. If you want to build Weltall's test suite with MSVC, run
-`python ..\tools\split_long_literals.py <file> ...` on them first. Whether `0002`-`0005` apply cleanly to a bare
+`python ..\tools\split_long_literals.py <file> ...` on them first. Whether `0002`-`0006` apply cleanly to a bare
 `v1.0.3` without that first commit has **not been verified** (they touch other files, so they are expected to).
 
 ## Building the bridge
@@ -146,7 +148,7 @@ third-party list). Environment:
 - `XENO_PACK=<pack folder>` (default `port/pack`) - copied with `robocopy /MIR`;
 - `XENO_OPENING_VIDEO=<mp4>` and `FFMPEG=<ffmpeg.exe>` - only if you have an HD video of the opening; without it
   (and without `out/movies/usa.disc1/13.ogv`) the `movies` folder is left out and the game shows its own movie;
-- `data/frames_fix.zip` (whole frames laid over the pack's: `tools/frames_fix.py` builds it) is copied into the folder's
+- `data/frames_fix_2.zip` (whole frames laid over the pack's: `tools/frames_fix.py` builds it) is copied into the folder's
   `data/` too; the game reads it after the pack when the pack gave whole frames.
 - `data/sprite_alias_table.csv` is copied into the folder's `data/`; `out/alias/sprite_alias_index.bin` is copied
   too if you built it (it is not needed).

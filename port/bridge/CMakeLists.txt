@@ -85,3 +85,8 @@ target_link_libraries(xeno_check PRIVATE WeltallCore)
 # A disc's movies decoded as the core decodes them, headless (to match a replacement video to its movie).
 add_executable(movie_dump src/movie_dump.cpp)
 target_link_libraries(movie_dump PRIVATE WeltallCore)
+
+# Where the field maps' scripts set a sprite's blend (FE 5E), for the blend given back after a load.
+add_executable(blend_sweep src/blend_sweep.cpp)
+target_link_libraries(blend_sweep PRIVATE WeltallCore)
+target_include_directories(blend_sweep PRIVATE "${WELTALL}/Source/WeltallCore/Private" "${WELTALL}/Source/WeltallCore/Private/Field")

@@ -5,9 +5,9 @@ reach pack 1.9: frames_heroes/elly lists the copy's signatures too, and the firs
 the gap for set 428 too (the same frames, the hair whole).
 
 The archive is tools/pack_frames.py's format 1 (p/<hash>.webp, index.txt, no tables); the bridge reads it after the
-pack's own frames and its signatures win (FSession::SetFramesFix; main.gd: data/frames_fix.zip of the release).
+pack's own frames and its signatures win (FSession::SetFramesFix; main.gd: data/frames_fix_2.zip of the release).
 
-  py -3.10 tools/frames_fix.py [--out data/frames_fix.zip]
+  py -3.10 tools/frames_fix.py [--out data/frames_fix_2.zip]
 
 What goes in (FIXES): base folder, fix folder, frame pictures. A picture of the fix folder takes every signature the
 base folder and the fix folder give its name, each with the fix folder's rectangle for the same mirror.
@@ -69,7 +69,7 @@ def index_of(folder):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--out', default=os.path.join(DEV, 'data', 'frames_fix.zip'))
+    ap.add_argument('--out', default=os.path.join(DEV, 'data', 'frames_fix_2.zip'))
     a = ap.parse_args()
     pictures, index = {}, {}
     for base, fix, names in FIXES:

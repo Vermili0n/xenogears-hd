@@ -50,7 +50,10 @@ namespace Xeno
 	 * holds, each as a file in memory with the header giving the stream's own size; Mended counts them. The console's
 	 * program trusts its data and reads what the stream holds; the core's reader (UnpackLzssPrefix) refuses more bytes
 	 * than the stream's, and so would not enter the map at all. The Russian translation's tool wrote 77 maps' message
-	 * sections one byte longer than their streams; no USA map has such a section.
+	 * sections one byte longer than their streams; no USA map has such a section. The same translation's FULL UNDUB
+	 * (Ver.1.1) has thirteen maps (15, 24, 31, 131, 142, 152, 160, 171, 326, 509, 517, 550, 655) whose trigger zones'
+	 * stream has its size written over by the longer messages before it: it is read from a copy after the file's end with
+	 * the header's size (without it the map cannot be entered, or has no zones and the field stops).
 	 */
 	std::vector<Weltall::FModFile> MendedMapArchives(const Weltall::FCdImage& Image, const Weltall::FGameFileIndex& Index, int& Mended);
 }

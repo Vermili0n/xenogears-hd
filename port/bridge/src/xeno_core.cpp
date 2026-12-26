@@ -377,6 +377,11 @@ namespace godot
 		return ToGodot(Session.SetFramesFix(path.utf8().get_data()));
 	}
 
+	String XenoCore::pack_frames_text(const String& name) const
+	{
+		return ToGodot(Session.PackFramesText(name.utf8().get_data()));
+	}
+
 	Dictionary XenoCore::pack_part_roots() const
 	{
 		const std::array<std::string, 3> Roots = Session.PackPartRoots();
@@ -497,9 +502,32 @@ namespace godot
 		return ToGodot(Session.FrameReport());
 	}
 
-	String XenoCore::step(int buttons, int stick_x, int stick_y, bool analog)
+	String XenoCore::add_view_input(double turn, double tilt, double zoom, bool reset)
 	{
-		const String Out = ToGodot(Session.Step(static_cast<uint16_t>(buttons), static_cast<uint8_t>(stick_x), static_cast<uint8_t>(stick_y), analog));
+		return ToGodot(Session.AddViewInput(static_cast<float>(turn), static_cast<float>(tilt), static_cast<float>(zoom), reset));
+	}
+
+	Dictionary XenoCore::view_state() const
+	{
+		const Xeno::FViewState View = Session.ViewState();
+		Dictionary Out;
+		Out["program"] = String::utf8(View.Program.c_str());
+		Out["shown"] = View.bShown;
+		Out["zoom"] = View.Zoom;
+		Out["tilt"] = View.Tilt;
+		Out["turn"] = View.Turn;
+		Out["game_view"] = View.bGameView;
+		Out["weight"] = View.Weight;
+		Out["set_zoom"] = View.SetZoom;
+		Out["set_tilt"] = View.SetTilt;
+		Out["set_turn"] = View.SetTurn;
+		return Out;
+	}
+
+	String XenoCore::step(int buttons, int stick_x, int stick_y, bool analog, int stick_buttons)
+	{
+		const String Out = ToGodot(Session.Step(static_cast<uint16_t>(buttons), static_cast<uint8_t>(stick_x), static_cast<uint8_t>(stick_y), analog,
+			static_cast<uint16_t>(stick_buttons)));
 		// XENO_DUMP_VRAM=<file> (07.12.2026, for checks: the original texels of the scenery's textures): the scene's VRAM,
 		// 1024 x rows 16-bit units, written over every 30 steps, so a run ends with a recent one.
 		static const char* DumpPath = std::getenv("XENO_DUMP_VRAM");
@@ -1024,6 +1052,21 @@ namespace godot
 		return Out;
 	}
 
+	PackedStringArray XenoCore::prefetch_textures()
+	{
+		PackedStringArray Out;
+		for (const std::string& Key : Session.TakePrefetchTextures())
+		{
+			Out.push_back(ToGodot(Key));
+		}
+		return Out;
+	}
+
+	bool XenoCore::page_current(const String& key)
+	{
+		return Session.PageCurrent(key.utf8().get_data());
+	}
+
 	int XenoCore::texture_job(const String& key)
 	{
 		FJob Job;
@@ -1034,6 +1077,7 @@ namespace godot
 		{
 			// What the page needs from VRAM and the pack is taken now, on the game's thread; the rest needs nothing of the game.
 			Job.Page = Session.PageJob(Key);
+			Job.bCompress = Session.PageChangesOften(Key);
 		}
 		const std::lock_guard<std::mutex> Lock(JobLock);
 		const int Id = NextJob++;
@@ -1064,6 +1108,11 @@ namespace godot
 			std::memcpy(Data.ptrw(), Rgba.data(), Rgba.size());
 			Made = Image::create_from_data(Size, Size, false, Image::FORMAT_RGBA8, Data);
 			Made->generate_mipmaps();
+			// A page of a moving surface: a quarter of the memory (left as it is where the engine has no compressor).
+			if (Job.bCompress)
+			{
+				Made->compress(Image::COMPRESS_S3TC, Image::COMPRESS_SOURCE_GENERIC);
+			}
 		}
 		else
 		{
@@ -1164,6 +1213,8 @@ namespace godot
 		ClassDB::bind_method(D_METHOD("mark_texture_ready", "key"), &XenoCore::mark_texture_ready);
 		ClassDB::bind_method(D_METHOD("forget_texture", "key"), &XenoCore::forget_texture);
 		ClassDB::bind_method(D_METHOD("wanted_textures"), &XenoCore::wanted_textures);
+		ClassDB::bind_method(D_METHOD("prefetch_textures"), &XenoCore::prefetch_textures);
+		ClassDB::bind_method(D_METHOD("page_current", "key"), &XenoCore::page_current);
 		ClassDB::bind_method(D_METHOD("texture_job", "key"), &XenoCore::texture_job);
 		ClassDB::bind_method(D_METHOD("build_job", "job"), &XenoCore::build_job);
 		ClassDB::bind_method(D_METHOD("take_built", "job"), &XenoCore::take_built);
@@ -1176,6 +1227,7 @@ namespace godot
 		ClassDB::bind_method(D_METHOD("open_messages"), &XenoCore::open_messages);
 		ClassDB::bind_method(D_METHOD("set_pack", "folder"), &XenoCore::set_pack);
 		ClassDB::bind_method(D_METHOD("pack_part_roots"), &XenoCore::pack_part_roots);
+		ClassDB::bind_method(D_METHOD("pack_frames_text", "name"), &XenoCore::pack_frames_text);
 		ClassDB::bind_method(D_METHOD("set_frames_fix", "path"), &XenoCore::set_frames_fix);
 		ClassDB::bind_method(D_METHOD("pack_pictures"), &XenoCore::pack_pictures);
 		ClassDB::bind_method(D_METHOD("set_options", "hd", "original_shadows", "soft_shadows", "hd_sprites"), &XenoCore::set_options, DEFVAL(true));
@@ -1196,7 +1248,9 @@ namespace godot
 		ClassDB::bind_method(D_METHOD("rolling_stats"), &XenoCore::rolling_stats);
 		ClassDB::bind_method(D_METHOD("write_report_state", "path"), &XenoCore::write_report_state);
 		ClassDB::bind_method(D_METHOD("frame_report"), &XenoCore::frame_report);
-		ClassDB::bind_method(D_METHOD("step", "buttons", "stick_x", "stick_y", "analog"), &XenoCore::step);
+		ClassDB::bind_method(D_METHOD("step", "buttons", "stick_x", "stick_y", "analog", "stick_buttons"), &XenoCore::step, DEFVAL(0));
+		ClassDB::bind_method(D_METHOD("add_view_input", "turn", "tilt", "zoom", "reset"), &XenoCore::add_view_input, DEFVAL(false));
+		ClassDB::bind_method(D_METHOD("view_state"), &XenoCore::view_state);
 		ClassDB::bind_method(D_METHOD("vblanks_per_frame"), &XenoCore::vblanks_per_frame);
 		ClassDB::bind_method(D_METHOD("vblank_seconds"), &XenoCore::vblank_seconds);
 		ClassDB::bind_method(D_METHOD("vblanks_due", "seconds"), &XenoCore::vblanks_due);

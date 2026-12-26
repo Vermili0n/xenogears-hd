@@ -12,6 +12,9 @@ The pack replaces textures by name, as Beetle PSX HD does: `<crc32 of the upload
 under those names. Where the rest of the pack's pictures (scenery etc.) come from is not described here (not
 verified).
 
+This is the pipeline of the versions up to 1.9. The characters of version 2.0 were redrawn another way (an OpenAI image model,
+sheets made from the original sprites and posed dummies, every answer measured against the sprite); those scripts are not here.
+
 ## 1. Extraction (`sprites/tools`)
 
 - Disc access and the game's file table: `xdisc.py`, `xfs.py` (hidden file table + LZSS; logic follows

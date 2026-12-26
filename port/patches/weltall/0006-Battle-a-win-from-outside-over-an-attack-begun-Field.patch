@@ -1,0 +1,151 @@
+From a60f6d77c18ed9aebd43c7651c03bbb9c09c65f5 Mon Sep 17 00:00:00 2001
+From: AUTHOR <author@example.invalid>
+Date: Fri, 25 Dec 2026 22:58:23 +0300
+Subject: [PATCH] Battle: a win from outside over an attack begun; Field: a
+ sprite's blend given back after a load
+
+---
+ .../Private/Battle/BattleParty.cpp            |  6 ++
+ .../WeltallCore/Private/Field/FieldReturn.cpp | 87 +++++++++++++++++++
+ 2 files changed, 93 insertions(+)
+
+diff --git a/Source/WeltallCore/Private/Battle/BattleParty.cpp b/Source/WeltallCore/Private/Battle/BattleParty.cpp
+index 1d3cc78..1a5f6ff 100644
+--- a/Source/WeltallCore/Private/Battle/BattleParty.cpp
++++ b/Source/WeltallCore/Private/Battle/BattleParty.cpp
+@@ -248,6 +248,12 @@ namespace Weltall
+ 					break;
+ 				case TurnEpilogue:
+ 					Party.bIconsShown = false;
++					// The end decided from outside (the win cheat) over an attack begun and not carried out: put back as Cancel
++					// does, else its playback counts every later effect and the ending's script waits on them for good.
++					if (Context.End != BattleEnd::Running && !Context.bActionsPlayed && Context.Show != nullptr)
++					{
++						Context.Show->CancelPlayback();
++					}
+ 					PlayMenuCue(Context, EBattleMenuCue::ShowApNumbers, Slot, 0);
+ 					Party.TurnIcons[Slot] = 0;
+ 					if (Party.bStoresAp)
+diff --git a/Source/WeltallCore/Private/Field/FieldReturn.cpp b/Source/WeltallCore/Private/Field/FieldReturn.cpp
+index 0371311..4db4afe 100644
+--- a/Source/WeltallCore/Private/Field/FieldReturn.cpp
++++ b/Source/WeltallCore/Private/Field/FieldReturn.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "EventOps.h"
+ #include "EventSprites.h"
++#include "Field/EventInstructionSet.h"
+ #include "Field/EventMachine.h"
+ #include "Field/FieldGears.h"
+ #include "Field/FieldPartySprites.h"
+@@ -11,7 +12,11 @@
+ #include "Gears/GearModels.h"
+ #include "Graphics/Sprite.h"
+ 
++#include <set>
++#include <span>
+ #include <string>
++#include <utility>
++#include <vector>
+ 
+ namespace Weltall
+ {
+@@ -79,6 +84,81 @@ namespace Weltall
+ 					static_cast<int16>(State.SpriteTexture >> SecondSlotRowShift & SlotRowMask)};
+ 			}
+ 		}
++
++		/**
++		 * The blend an actor's first script gives its sprite (FE 5E) whichever way its tests go, 0 when it gives none, not
++		 * always the same, or another script of the actor's gives another. The saved sprite does not hold it, and that script
++		 * is not run again as the map comes back: a hologram came back opaque (map 509, 25.12.2026).
++		 */
++		int32 EntranceBlend(const FEventScripts& Scripts, int32 Actor)
++		{
++			constexpr uint16 SetSpriteBlend = 0xFE5E;
++			constexpr int32 Constant = 0x8000;
++			constexpr int32 Unset = -1;
++			constexpr std::size_t MostSteps = 20000;
++			const std::span<const uint8> Code(Scripts.Code(), Scripts.CodeSize());
++			int32 Blend = Unset;
++			for (int32 Script = 0; Script < FEventScripts::ScriptsPerActor; ++Script)
++			{
++				const uint16 Entry = Scripts.EntryPoint(Actor, Script);
++				if (Entry == 0)
++				{
++					if (Script == 0)
++					{
++						return 0;
++					}
++					continue;
++				}
++				// Every place the script reaches, with the blend last set on the way there.
++				std::set<std::pair<std::size_t, int32>> Seen;
++				std::vector<std::pair<std::size_t, int32>> Pending{{Entry, Unset}};
++				while (!Pending.empty())
++				{
++					auto [Offset, Way] = Pending.back();
++					Pending.pop_back();
++					while (Seen.insert({Offset, Way}).second)
++					{
++						const std::optional<FEventInstruction> Its = ReadEventInstruction(Code, Offset);
++						if (!Its || Seen.size() > MostSteps || Its->Shape->Opcode == EventOpcode::JumpTable)
++						{
++							return 0;
++						}
++						if (Its->Shape->Opcode == SetSpriteBlend)
++						{
++							Way = Its->Values[0] & 0xFFFF;
++							if ((Way & Constant) == 0 || (Blend != Unset && Way != Blend))
++							{
++								return 0;
++							}
++							Blend = Way;
++						}
++						bool bJumps = false;
++						for (int32 Operand = 0; Operand < Its->Operands->Count; ++Operand)
++						{
++							if (Its->Operands->Kinds[static_cast<std::size_t>(Operand)].Kind == EEventOperand::Jump)
++							{
++								Pending.push_back({static_cast<std::size_t>(Its->Values[static_cast<std::size_t>(Operand)]), Way});
++								bJumps = true;
++							}
++						}
++						if (Its->Shape->bEndsThread)
++						{
++							if (Script == 0 && !bJumps && Way == Unset)
++							{
++								return 0;
++							}
++							break;
++						}
++						Offset += Its->Length;
++					}
++				}
++				if (Script == 0 && Blend == Unset)
++				{
++					return 0;
++				}
++			}
++			return Blend & ~Constant;
++		}
+ 	}
+ 
+ 	std::optional<FError> SaveFieldForReturn(const FEventContext& Context, IFieldActorModels& Models, FFieldSnapshot& Saved)
+@@ -361,6 +441,13 @@ namespace Weltall
+ 				continue;
+ 			}
+ 			Kernel.RestoreState(*Actual, Sprite);
++			if (Context.Scripts != nullptr && Actor < Context.Scripts->ActorCount() && Actual->Blend() == 0)
++			{
++				if (const int32 Blend = EntranceBlend(*Context.Scripts, Actor); Blend != 0)
++				{
++					Kernel.SetBlend(*Actual, Blend);
++				}
++			}
+ 		}
+ 		if (auto Error = Kernel.FaultError())
+ 		{
+-- 
+2.48.1.windows.1
+

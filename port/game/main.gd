@@ -74,6 +74,14 @@ extends Node3D
 ## core.cheat: money:N, exp:fei:N, level:fei:K, fill:party, deathblows:fei|party, gears, item:<list>:<id>:<count>, win, encounters:0) and
 ## @panel / @panel=<tab> (the panel shown or hidden, for shots), @ui=ru|en (the shell's language from then on, not kept);
 ## in at=: turbo<N>, panel, ui (the panel's language button pressed: the other language, kept).
+## Controls (the F1 panel's fourth tab, _build_controls_tab): each of the pad's 14 buttons on a key and a gamepad button
+## of the player's choice, the left stick's analog movement and dead zone, the core's free view (Weltall's player camera,
+## FFieldProgram::AddViewInput) by the mouse (the right button held turns, the wheel zooms, the middle button resets) and
+## the right stick; kept in user://settings.cfg [controls], never read by runs with a script, a shot or quit_after (the
+## built-in keys KEYS / JOY / RAW_PAD). A script's @view=<turn>:<tilt>:<zoom> (degrees, degrees, halvings: positive
+## nearer) or @view=reset gives the view the same input, @viewlog prints the view shown, @stick=<x>:<y> passes a left
+## stick with the script's directions (its analog movement; @stick=off ends it); at= input=<event> plays a key,
+## a gamepad's or the mouse's event through Godot's input as a hand would (_test_input), at= quit ends a live run.
 ## Recordings of the Deathblows: a script's @auto=<heroes>[;calm=N][;report=N+N] plays a battle's turns (_start_auto),
 ## battlelog=1 prints the party's command menu as it changes; with paced=1 paced_from= / paced_until= (game frames) record
 ## a stretch of it (out/video/record_all.py).
@@ -104,6 +112,31 @@ const RUSSIAN_DISC := "games_ru/xenogears_rus_xz.CUE"
 ## L2, R2, Select, Start (SDL's gamecontrollerdb maps that kind so). Its pad and stick come as directions either way.
 const RAW_PAD := {0: "triangle", 1: "circle", 2: "cross", 3: "square", 4: "l1", 5: "r1", 6: "l2", 7: "r2", 8: "select", 9: "start"}
 const RAW_DIRECTIONS := {JOY_BUTTON_DPAD_UP: "up", JOY_BUTTON_DPAD_DOWN: "down", JOY_BUTTON_DPAD_LEFT: "left", JOY_BUTTON_DPAD_RIGHT: "right"}
+## The pad's buttons the Controls tab rebinds, in its order, and their names there (L3 and R3 stay on the sticks' presses).
+const PAD_ORDER := ["up", "down", "left", "right", "cross", "circle", "square", "triangle", "start", "select", "l1", "r1", "l2", "r2"]
+const PAD_NAMES := {"up": "Вверх", "down": "Вниз", "left": "Влево", "right": "Вправо", "cross": "Крест", "circle": "Круг", "square": "Квадрат",
+	"triangle": "Треугольник", "start": "Start", "select": "Select", "l1": "L1", "r1": "R1", "l2": "L2", "r2": "R2"}
+## A gamepad binding from this on is an axis pushed past half (a trigger): AXIS_BINDING + the axis.
+const AXIS_BINDING := 1000
+## The buttons of a gamepad Godot's database knows, as its (Xbox) layout names them.
+const KNOWN_PAD_NAMES := {JOY_BUTTON_A: "A", JOY_BUTTON_B: "B", JOY_BUTTON_X: "X", JOY_BUTTON_Y: "Y", JOY_BUTTON_BACK: "Back", JOY_BUTTON_GUIDE: "Guide",
+	JOY_BUTTON_START: "Start", JOY_BUTTON_LEFT_STICK: "L3", JOY_BUTTON_RIGHT_STICK: "R3", JOY_BUTTON_LEFT_SHOULDER: "LB", JOY_BUTTON_RIGHT_SHOULDER: "RB",
+	JOY_BUTTON_DPAD_UP: "D-pad Up", JOY_BUTTON_DPAD_DOWN: "D-pad Down", JOY_BUTTON_DPAD_LEFT: "D-pad Left", JOY_BUTTON_DPAD_RIGHT: "D-pad Right"}
+## The keys the shell keeps for itself (_unhandled_key_input: F1-F9, F11, Esc closing the panel, Space in the battle
+## review; Tab held for the turbo in _process): never a pad button's.
+const RESERVED_KEYS := [KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6, KEY_F7, KEY_F8, KEY_F9, KEY_F11, KEY_ESCAPE, KEY_TAB, KEY_SPACE]
+## The left stick's push that holds a direction, unless the player set another.
+const STICK_DEAD_ZONE := 0.5
+## The view's input as Weltall's defaults give it (ControlBindings.cpp, PadActions.cpp): the mouse turns 0.585 degrees a
+## count at the middle of ten sensitivity levels (each four levels a tripling), a wheel notch zooms an eighth of a halving;
+## the right stick turns 180 degrees and zooms one halving a second pushed all the way (each four levels a doubling),
+## its axial dead zone 0.2.
+const VIEW_DEGREES_PER_COUNT := 0.585
+const VIEW_ZOOM_PER_NOTCH := 0.125
+const VIEW_TURN_PER_SECOND := 180.0
+const VIEW_ZOOM_PER_SECOND := 1.0
+const VIEW_STICK_DEAD_ZONE := 0.2
+const VIEW_LEVEL_DEFAULT := 5
 # render_mode and alpha per blend mode (xeno_session.h EBlend): opaque, B/2+F/2, B+F, B-F, B+F/4.
 const BLENDS := [
 	["", ""],
@@ -172,6 +205,7 @@ float picture_kind(vec2 at, vec4 bounds) {
 ## Lahan from 9.6 to 6.7 of 255 more, but visibly sharpened bands inside polygons seen very obliquely: not done.)
 const PAGE_INSET := """
 uniform bool from_page = false;
+uniform bool page_mip_inset = true;
 // The inset in HD texels along u and v, per polygon (worked out by the vertex shader: page_inset).
 varying flat vec2 inset;
 vec2 page_inset(vec4 bounds) {
@@ -223,6 +257,22 @@ var vram_stamps: Array = []
 ## Pictures loading on worker threads: key -> [job, task, scene generation when asked]; keys whose picture could not be read.
 var loading := {}
 var failed := {}
+## Pictures asked for ahead of need (a whole frame's group-mates, core.prefetch_textures), in the order asked, and those of
+## them loading now: a few at a time at low priority, so a picture a frame waits on goes ahead of them (13.12.2026).
+var prefetch_queue: Array = []
+var prefetch_loading := {}
+const PREFETCH_AT_ONCE := 8
+## Past the frame's time (_load_pictures_now) the pictures the workers have already built still go up for this long, the
+## first always (23.12.2026: on a slow PC every frame was past its time, nothing went up, and Fei ran in the old pack's
+## pieces for seconds, DEBUG.md 1). Sprites' pictures only: the scenery's pages (up to ~40 ms each) keep the old rule.
+const LATE_PICTURES_USEC := 2000
+## The whole frames' groups (index.txt's ninth field: one figure's set), read beside the bridge's own (_read_figure_groups):
+## a figure drawn keeps ALL its pictures (23.12.2026, DEBUG.md 1: Fei stood for some maps, his run was dropped, and each
+## first step showed the old pack's pieces), and a figure whose pictures were dropped has them loaded again together (the
+## bridge asks for a group ahead of need only once a session).
+var figure_group := {}
+var figure_mates := {}
+var figures_asked := {}
 var uploads_total := 0
 var upload_usec_longest := 0
 ## The pack's own pictures (sprites' pieces, the 2D layer's, particles': not the "page:" textures of the scenery) are
@@ -241,7 +291,9 @@ const ALIAS_INDEX := "out/alias/sprite_alias_index.bin"
 const ALIAS_TABLE := "data/sprite_alias_table.csv"
 ## Whole frames laid over the pack's (tools/frames_fix.py, 10.12.2026: Elly's forest copy with her hair whole), read
 ## after the pack when the bridge has set_frames_fix.
-const FRAMES_FIX := "data/frames_fix.zip"
+## 1.9.2 shipped data/frames_fix.zip, made for the 1.9 pack: left in a folder 2.0 was unpacked over, it would lay old
+## pictures over the new pack, so the name is another one since 2.0 (none is shipped with it).
+const FRAMES_FIX := "data/frames_fix_2.zip"
 var alias_on := true
 var alias_index := ""
 var alias_table := ""
@@ -259,6 +311,8 @@ var pack_missing := false
 ## The pack in use gives no whole frames and no ground (1.8's unpacked folder or zip, or the one zip unpacked) and no
 ## XENO_* variable gives them: a line says so once, as the game starts (_read_pack).
 var pack_old := false
+## The pack in use is 1.9's, without the characters redrawn for 2.0: a line says so once.
+var pack_before_2 := false
 ## voices=ja with the translation, and no Japanese voice disc found (core.voice_discs_held 0): the voices stay English,
 ## and a line says where the undub's discs go, once, as the game starts.
 var voices_missing := false
@@ -392,6 +446,36 @@ var page_loads := -1
 ## Each one's scene count (page_loads) when last drawn; one not drawn for SCENE_PICTURES_KEPT scenes is dropped at a new
 ## scene, and the bridge asks for it again when it is needed (forget_texture).
 const SCENE_PICTURES_KEPT := 2
+## What the pictures from the pack take of the video memory (24.12.2026, DEBUG.md 19): the driver, refused memory 68 times
+## in a row, took the game down with it. Every picture loaded is counted (picture_bytes) with the game frame that drew it
+## last (picture_drawn). Over pictures_limit those drawn longest ago are dropped, but none drawn within PICTURES_FRESH
+## game frames; a refusal, or one upload as slow as PICTURES_SLOW_USEC (the driver moving memory about: 0.6-0.9 s each in
+## the seconds before that crash), drops all not drawn within PICTURES_FRESH_TIGHT frames, a refusal also lowers the limit
+## to 3/4 of what was held and asks for no picture for PICTURES_PAUSE_USEC (the original's texels are drawn meanwhile).
+## The bridge asks for a dropped picture again when it is drawn (forget_texture). vram_limit=<MB>, vram_refuse=<n> (the
+## n-th picture refused once, for checks), vram_log=1.
+const PICTURES_LIMIT_MB := 800
+const PICTURES_LEAST_MB := 256
+const PICTURES_FRESH := 300
+const PICTURES_FRESH_TIGHT := 30
+const PICTURES_SLOW_USEC := 250000
+const PICTURES_PAUSE_USEC := 1000000
+var pictures_limit := PICTURES_LIMIT_MB * 1048576
+var picture_bytes := {}
+var picture_drawn := {}
+var pictures_held := 0
+## The win cheat waiting for the battle's menu to close: frames waited, -1 none (_close_menu_to_win).
+const WIN_CLOSE_FRAMES := 600
+var win_pending := -1
+var pictures_most := 0
+var pictures_tight := ""
+var pictures_paused_until := 0
+var pictures_check_at := 0
+var pictures_refused := 0
+var pictures_noted_at := 0
+var pictures_refuse_at := 0
+var pictures_made := 0
+var pictures_log := false
 ## scene_kept=<n> (checks): SCENE_PICTURES_KEPT for this run (0: what the scene before drew and this one not yet is dropped).
 var scene_pictures_kept := SCENE_PICTURES_KEPT
 var scene_picture_roots: Array[String] = []
@@ -406,6 +490,8 @@ var world_charts := {}
 var world_charts_most := 0
 var world_charts_report_at := 0
 ## chartsaniso=0 (for comparisons): the world map's charts sampled as other pictures are (trilinear), not anisotropic.
+## pagemip=0 (for comparisons): the pages' polygons sampled up to their edge whatever mipmap is read, as before 22.12.2026.
+var page_mip_inset := true
 var charts_anisotropic := true
 ## gpu_ms=1: the GPU time per frame, summed until the next shot.
 var gpu_measure := false
@@ -471,6 +557,7 @@ var auto_target := ""
 var auto_aim := ""
 var auto_aimed := false
 var auto_target_enemy := -1
+var auto_until := -1
 ## The Deathblow buttons as the cheat state writes them (Weak, Strong, Fierce) and the frames between two presses.
 const AUTO_BUTTONS := {"W": "triangle", "S": "square", "F": "cross"}
 const AUTO_GAP := 12
@@ -529,9 +616,39 @@ var last_process := 0
 var cheat_layer: CanvasLayer
 var cheat_open := false
 var cheat_ui := {}
+## The controls (_load_controls): each pad button's key, its gamepad binding on a pad Godot's database knows and on one it
+## does not (a button, or AXIS_BINDING + an axis), and where they came from.
+var key_of := {}
+var pad_of := {}
+var raw_pad_of := {}
+var controls_from := "built-in"
+## The left stick: its heading and push passed to the core (analog movement) or only its directions; the push that holds
+## a direction. What _held read of it for the step: [x, y, the directions only it holds], and whether it is passed.
+var analog_move := false
+var stick_dead_zone := STICK_DEAD_ZONE
+var stick_now := [128, 128, 0]
+var analog_now := false
+## A script's stick (@stick=): [x, y] passed with its directions, or empty.
+var script_stick := []
+## The bridge takes the stick's directions and the view's input (a build before them: buttons alone, no free view).
+var bridge_view := false
+## The free view by the mouse and the right stick (off unless the player turns it on), its sensitivity level (1-10), the
+## input gathered since the last frame, the right button held, how many inputs the core was given.
+var mouse_camera := false
+var view_level := VIEW_LEVEL_DEFAULT
+var view_turn := 0.0
+var view_zoom := 0.0
+var view_reset := false
+var view_dragging := false
+var view_inputs := 0
+## The Controls tab waiting for a press: {"kind": "key" or "pad", "name": the pad button}, or empty.
+var capture := {}
 ## Turbo: turbo=<N> (or at= turbo<N>) always runs N times the game's pace, Tab held TURBO_KEY_RATE; the rate the bridge has.
 const TURBO_KEY_RATE := 4
 var turbo_always := 1
+## spar=1 (14.12.2026): an endless battle to look at the heroes' frames - while a battle goes on, every 20 game
+## frames the party's HP and EP are made full and every enemy standing gets 30000 HP (the cheats battlefill, enemyhp).
+var spar := false
 var turbo_rate := 1
 ## The inventory's lists as the bridge numbers them (FSession::CheatItems).
 const ITEM_LISTS := ["Предметы", "Оружие", "Аксессуары", "Оружие гиров", "Части гиров"]
@@ -557,9 +674,11 @@ const UI_EN := {
 	"\n\n(Закройте это окно.)": "\n\n(Close this window.)",
 	# The notes.
 	"HD-текстур нет (папка pack): игра идёт с оригинальной графикой PlayStation": "No HD textures (the pack folder): the game runs with the original PlayStation graphics",
+	"Этот HD-пак от версии 1.9: персонажи в нём старые. Скачайте XenogearsHD_pack.zip версии 2.0 и положите вместо него": "This HD pack is from version 1.9: its characters are the old ones. Download the XenogearsHD_pack.zip of 2.0 and put it in its place",
 	"Этот HD-пак старый или распакованный: персонажи остаются кусками, на земле видны швы. Положите новый XenogearsHD_pack.zip рядом с Play.cmd и не распаковывайте его": "This HD pack is the old one or unpacked: characters stay in pieces and the ground has seams. Put the new XenogearsHD_pack.zip next to Play.cmd and do not unpack it",
 	"Японская озвучка: в папке Games нет дисков undub, голоса остаются английскими. Положите диски undub (BIN+CUE или CHD) рядом с русскими": "Japanese voices: no undub disc found in Games, the voices stay English. Put the undub's discs (BIN+CUE or CHD) next to the Russian ones",
 	"Диск %d найден — нажмите «подтвердить» (X), и игра пойдёт дальше": "Disc %d found: press Confirm (X) and the game goes on",
+	"Видеопамять кончилась: сохранитесь (F5) и закройте лишние программы, например браузер": "The video memory ran out: save (F5) and close other programs, a browser for one",
 	"русского перевода": "of the Russian translation",
 	"Нужен диск %d %s: положите его образ (BIN+CUE или CHD, имя любое) в папку\n%s — игра найдёт его сама": "Disc %d %s is needed: put its image (BIN+CUE or CHD, any name) into the folder\n%s and the game will find it by itself",
 	"Бой выигран (F4)": "Battle won (F4)",
@@ -577,6 +696,7 @@ const UI_EN := {
 	"Язык интерфейса: русский": "Interface language: English",
 	# The cheats' reasons (_cheat_why).
 	"сейчас не бой": "not in a battle now",
+	"открыто меню боя": "a battle menu is open",
 	"исход боя уже решён (сюжетный бой ведёт сценарий)": "the battle's outcome is already decided (a story battle follows its script)",
 	"только на поле и на карте мира": "only on the field and the world map",
 	"уже последний уровень": "already at the last level",
@@ -633,6 +753,42 @@ const UI_EN := {
 	"; ещё %d (7 AP) откроет сюжет": "; %d more (7 AP) open with the story",
 	"; AP за ход %d": "; AP per turn %d",
 	"%s (есть %d)": "%s (have %d)",
+	# The Controls tab (F1).
+	"Управление": "Controls",
+	"Вверх": "Up",
+	"Вниз": "Down",
+	"Влево": "Left",
+	"Вправо": "Right",
+	"Крест": "Cross",
+	"Круг": "Circle",
+	"Квадрат": "Square",
+	"Треугольник": "Triangle",
+	"Кнопка PlayStation": "PlayStation button",
+	"Клавиша": "Key",
+	"Геймпад": "Gamepad",
+	"нажмите…": "press…",
+	"кнопка %d": "button %d",
+	"ось %d": "axis %d",
+	"%s: нажмите клавишу (Esc — отмена)": "%s: press a key (Esc to cancel)",
+	"%s: нажмите кнопку или курок геймпада (Esc — отмена)": "%s: press a gamepad button or trigger (Esc to cancel)",
+	"Отменено": "Cancelled",
+	"Клавиша %s занята оболочкой (F1–F9, F11, Esc, Tab, пробел): выберите другую": "The key %s is the shell's own (F1-F9, F11, Esc, Tab, Space): choose another",
+	"%s: клавиша %s": "%s: key %s",
+	"%s: клавиша %s; она была у кнопки «%s», та получила %s": "%s: key %s; it was the %s button's, which now has %s",
+	"%s: геймпад %s": "%s: gamepad %s",
+	"%s: геймпад %s; это было у кнопки «%s», та получила %s": "%s: gamepad %s; it was the %s button's, which now has %s",
+	"Клавиши F1–F9, F11, Esc, Tab и пробел заняты оболочкой. Клавиша или кнопка, уже занятая другой кнопкой, меняется с ней местами.": "F1-F9, F11, Esc, Tab and Space are the shell's own keys. A key or button another button has changes places with it.",
+	"Аналоговое движение левым стиком (скорость по наклону, как у DualShock)": "Analog movement with the left stick (the speed by how far it is pushed, as a DualShock)",
+	"Мёртвая зона стика:": "Stick dead zone:",
+	"Наклон левого стика, с которого он нажимает стрелку (меньше — герой трогается от лёгкого наклона).": "How far the left stick is pushed before it holds a direction (lower: the hero starts at a lighter push).",
+	"Камера мышью и правым стиком": "Camera with the mouse and the right stick",
+	"Правая кнопка мыши зажата — поворот, колесо — ближе и дальше, средняя кнопка — вид как был; правый стик — поворот и приближение, R3 — вид как был. На поле и на карте мира, пока герой в ваших руках (в бою, в меню и в роликах — вид самой игры). Стрелки поворачиваются вместе с видом.": "Right mouse button held: turn; the wheel: nearer and farther; the middle button: the view back; the right stick turns and zooms, R3 puts the view back. On the field and the world map while the hero is in your hands (battles, menus and movies keep the game's own view). The directions turn with the view.",
+	"Чувствительность камеры:": "Camera sensitivity:",
+	"Всё по умолчанию": "Everything to defaults",
+	"Управление возвращено по умолчанию": "Controls back to their defaults",
+	"Геймпад: %s": "Gamepad: %s",
+	"Геймпад: %s (его нет в базе Godot: кнопки по номерам)": "Gamepad: %s (not in Godot's database: buttons by number)",
+	"Геймпад не подключён: показаны кнопки геймпада из базы Godot (раскладка Xbox)": "No gamepad connected: the buttons shown are a gamepad's Godot knows (Xbox layout)",
 }
 ## The shell's language, "ru" or "en" (_choose_ui), and where it came from (the frame report's settings line).
 var ui_lang := "ru"
@@ -648,6 +804,7 @@ func _ready() -> void:
 			if root.length() > 3:
 				scene_picture_roots.append(root)
 	charts_anisotropic = OS.get_cmdline_user_args().find("chartsaniso=0") < 0
+	page_mip_inset = OS.get_cmdline_user_args().find("pagemip=0") < 0
 	var world_root := OS.get_environment("XENO_WORLD_GROUND").replace("\\", "/")
 	if world_root.length() > 3:
 		world_ground_root = world_root
@@ -717,6 +874,9 @@ func _ready() -> void:
 	alias_index = _from_root(args.get("alias_index", ALIAS_INDEX))
 	alias_table = _from_root(args.get("alias_table", ALIAS_TABLE))
 	scene_pictures_kept = int(args.get("scene_kept", SCENE_PICTURES_KEPT))
+	pictures_limit = maxi(int(args.get("vram_limit", PICTURES_LIMIT_MB)), 1) * 1048576
+	pictures_refuse_at = int(args.get("vram_refuse", 0))
+	pictures_log = args.has("vram_log")
 	review = not OS.get_environment("XENO_TOUR_MANUAL").is_empty() and not OS.get_environment("XENO_STAGE_TOUR").is_empty()
 	if review and args.has("review_intro"):
 		var intro_text := FileAccess.get_file_as_string(_from_root(args["review_intro"])).strip_edges().replace("\r", "").replace("\n", ",")
@@ -738,6 +898,9 @@ func _ready() -> void:
 			var parts: Dictionary = core.pack_part_roots()
 			pack_old = (String(parts["frames"]) + String(parts["ground"])).is_empty() and OS.get_environment("XENO_WHOLE_FRAMES").is_empty() \
 				and OS.get_environment("XENO_GROUND").is_empty()
+			# 1.9's pack: its whole frames name no figures' groups (2.0's do).
+			pack_before_2 = not pack_old and core.has_method("pack_frames_text") and not String(parts["frames"]).is_empty() \
+				and OS.get_environment("XENO_WHOLE_FRAMES").is_empty() and figure_group.is_empty()
 	core.set_options(hd, blob or not lit, lit, hd_sprites)
 	print("xeno: hd %s, sprites from the pack %s" % [hd, hd_sprites])
 	if error.is_empty():
@@ -774,7 +937,8 @@ func _ready() -> void:
 		# A save state the game made (F5): state=<file>, relative to the xeno_port folder.
 		error = core.load_state(_from_root(args["state"]))
 		# state=<file> map=<N> (for checks): that map entered from the loaded game's point of the story.
-		if error.is_empty() and args.has("map"):
+		# map=keep (battle_spar.cmd, 14.12.2026): the state as it was saved, though play.cmd always passes a map before it.
+		if error.is_empty() and args.has("map") and String(args["map"]).is_valid_int():
 			error = core.enter_field_keeping(int(args["map"]))
 	elif error.is_empty() and args.has("worldmap"):
 		# worldmap=<story>:<scene>:<arrival> (for checks): the world map entered directly, as world_sweep enters it.
@@ -789,6 +953,12 @@ func _ready() -> void:
 	# encounters=0: random battles off from the start (Weltall's own setting, kept over F9 and the title).
 	if args.get("encounters", "1") == "0":
 		_cheat("encounters:0")
+	# cheat=<cheat>[,<cheat>...] (14.12.2026): cheats done as the game starts, in live play too; e.g.
+	# cheat=party:1:0:5,deathblows:party puts Elly, Fei and Rico in the party (0 Fei, 1 Elly, 2 Citan, 3 Bart, 4 Billy,
+	# 5 Rico, 6 Emeralda, 7 Chu-Chu, 8 Maria) - the user had no save with Elly in a battle.
+	for one in String(args.get("cheat", "")).split(",", false):
+		_cheat(one)
+	spar = args.get("spar", "0") != "0"
 	turbo_always = clampi(int(args.get("turbo", "1")), 1, 8)
 	# Fast-forward without drawing, Cross pressed every other frame: a new game (map 4) reaches its first control.
 	for frame in int(args.get("ff", "0")):
@@ -961,7 +1131,8 @@ func _ready() -> void:
 	quit_after = float(args.get("quit_after", "0"))
 	live_shot_dir = _from_root(args.get("shot_dir", "out/shots/live"))
 	for timed in String(args.get("at", "")).split(",", false):
-		var pair := timed.split(":")
+		# The action keeps its own colons (input=key:65:1).
+		var pair := timed.split(":", true, 1)
 		live_actions.append([int(float(pair[0]) * 1e6), pair[1] if pair.size() > 1 else ""])
 	gap_report_usec = int(float(args.get("gap_ms", "0")) * 1000.0)
 	# paced=1 (recordings with the engine's Movie Maker, --write-movie): the script's frames run at the game's own pace
@@ -988,6 +1159,8 @@ func _ready() -> void:
 	disc_note = note.duplicate()
 	disc_note.position = Vector2(16, 48)
 	layer.add_child(disc_note)
+	bridge_view = core.has_method("add_view_input")
+	_load_controls()
 	_build_cheat_panel()
 	_warm_up()
 
@@ -1140,6 +1313,9 @@ func _process(delta: float) -> void:
 		elif pack_old:
 			start_notes.append(_t("Этот HD-пак старый или распакованный: персонажи остаются кусками, на земле видны швы. Положите новый XenogearsHD_pack.zip рядом с Play.cmd и не распаковывайте его"))
 			start_ms = 12000
+		elif pack_before_2:
+			start_notes.append(_t("Этот HD-пак от версии 1.9: персонажи в нём старые. Скачайте XenogearsHD_pack.zip версии 2.0 и положите вместо него"))
+			start_ms = 12000
 		if voices_missing:
 			start_notes.append(_t("Японская озвучка: в папке Games нет дисков undub, голоса остаются английскими. Положите диски undub (BIN+CUE или CHD) рядом с русскими"))
 			start_ms = maxi(start_ms, 12000)
@@ -1194,6 +1370,25 @@ func _process(delta: float) -> void:
 		elif action.begins_with("turbo"):
 			turbo_always = clampi(int(action.substr(5)), 1, 8)
 			print("xeno: turbo %d at %.3f s, game frames %d, sound frames pushed %d, underruns %d" % [turbo_always, (now - live_started) / 1e6, live_frames, sound_pushed, _skips()])
+		elif action.begins_with("input="):
+			# A hand's input for checks of live play: a key, a gamepad's or the mouse's event through Godot's input.
+			_test_input(action.substr(6))
+		elif action == "viewlog":
+			_log_view("at %.3f s, game frame %d" % [(now - live_started) / 1e6, live_frames])
+		elif action.begins_with("panel="):
+			# The panel opened on a tab (for checks: 3 the Controls tab).
+			_toggle_cheat_panel(int(action.substr(6)))
+		elif action.begins_with("capture="):
+			# For checks: a button of the Controls tab pressed (capture=key:<pad button> or capture=pad:<pad button>).
+			var parts := action.substr(8).split(":")
+			_start_capture(parts[0], parts[1])
+		elif action == "quit":
+			# For checks of live play (quit_after would make the run unattended: the player's settings unread).
+			print("xeno: quit at %.3f s, game frames %d" % [(now - live_started) / 1e6, live_frames])
+			set_process(false)
+			_finish_loading()
+			get_tree().quit()
+			return
 	if cheat_open:
 		# The cheat panel is open: the game stands (no frames, no sound made, the clock lets no time through: the playback
 		# is paused and goes on from where it stood when the panel closes); only the pictures go on loading.
@@ -1209,12 +1404,13 @@ func _process(delta: float) -> void:
 	# Real time brings vertical blanks as Weltall's game screen counts them (FTickClock: after a stall at most 4 at once,
 	# the rest dropped); a frame runs once it has its vertical blanks (GameLoopScreen.cpp, FGameLoopScreen::Update).
 	vblanks_due += core.vblanks_due(delta)
+	_feed_view(delta)
 	var pace := core.game_pace()
 	var runs := core.program_runs()
 	var stepped := false
 	while is_processing() and vblanks_due >= core.vblanks_per_frame():
 		vblanks_due -= core.vblanks_per_frame()
-		_step(_review_buttons(_held()) if review else _held())
+		_step(_review_buttons(_held()) if review else _held(), true)
 		live_frames += 1
 		stepped = true
 		# As Weltall's game screen: the extra frames of a fast-forward never spill into another program or a stretch
@@ -1361,8 +1557,27 @@ func _play_script() -> void:
 				elif action.begins_with("ui="):
 					# The shell's language for what follows (not kept): @ui=ru|en.
 					_set_ui("en" if action.substr(3) == "en" else "ru", false)
+				elif action.begins_with("view="):
+					# For checks: the player's view moved as the mouse moves it (core.add_view_input, applied at the next
+					# frame): @view=<turn>:<tilt>:<zoom> (degrees, degrees, halvings: positive nearer), @view=reset.
+					if not bridge_view:
+						push_error("xeno: @view: this bridge has no add_view_input")
+					elif action == "view=reset":
+						print("xeno: view reset: '%s'" % core.add_view_input(0.0, 0.0, 0.0, true))
+					else:
+						var parts := action.substr(5).split(":")
+						var moved := [float(parts[0]), float(parts[1]) if parts.size() > 1 else 0.0, float(parts[2]) if parts.size() > 2 else 0.0]
+						print("xeno: view input %s: '%s'" % [moved, core.add_view_input(moved[0], moved[1], moved[2], false)])
+				elif action == "viewlog":
+					_log_view("frame %d" % frames_run)
+				elif action.begins_with("stick="):
+					# For checks of analog movement: @stick=<x>:<y> (0..255, 128 the centre) passed with the script's
+					# directions as the stick's from then on, @stick=off the buttons alone again.
+					var parts := action.substr(6).split(":")
+					script_stick = [] if parts[0] == "off" or not bridge_view else [clampi(int(parts[0]), 0, 255), clampi(int(parts[1]), 0, 255)]
+					print("xeno: script stick %s, leader at %s" % [script_stick, core.info().get("leader_position")])
 				elif action == "panel" or action.begins_with("panel="):
-					# The cheat panel shown or hidden (for shots), on a tab: @panel=<0-2>.
+					# The cheat panel shown or hidden (for shots), on a tab: @panel=<0-3>.
 					_toggle_cheat_panel(int(action.substr(6)) if action.begins_with("panel=") else -1)
 				else:
 					push_error("xeno: unknown script action @" + action)
@@ -1388,9 +1603,37 @@ func _play_script() -> void:
 		_pump_textures(TEXTURE_BUDGET_USEC, -1)
 
 
-func _step(buttons: int) -> void:
-	var error := core.step(buttons, 128, 128, false)
+## The win cheat asked for over a battle menu: Cancel tapped (2 frames of 8) until the menu is closed, then the battle won.
+## The buttons of this frame. Given up after WIN_CLOSE_FRAMES (a menu that Cancel does not close).
+func _close_menu_to_win() -> int:
+	var error := core.cheat("win")
+	if error == "a battle menu is open" and win_pending < WIN_CLOSE_FRAMES:
+		win_pending += 1
+		return 1 << PAD.circle if win_pending % 8 in [1, 2] else 0
+	print("xeno: win after the menu closed: %d frames, '%s'" % [win_pending, error])
+	win_pending = -1
+	if not error.is_empty():
+		_show_note(_t("Победа (F4) сейчас недоступна: ") + _cheat_why(error))
+	return 0
+
+
+## A game frame with the buttons held; live play passes the left stick with them where analog movement is on (_held); a
+## script's @stick=<x>:<y> passes that stick, its directions held as the stick's alone (for checks of analog movement).
+func _step(buttons: int, live := false) -> void:
+	var error := ""
+	if win_pending >= 0:
+		buttons = _close_menu_to_win()
+		live = false
+	if live and analog_now:
+		error = core.step(buttons, stick_now[0], stick_now[1], true, stick_now[2])
+	elif not live and not script_stick.is_empty():
+		error = core.step(buttons, script_stick[0], script_stick[1], true, buttons & (1 << PAD.up | 1 << PAD.down | 1 << PAD.left | 1 << PAD.right))
+	else:
+		error = core.step(buttons, 128, 128, false)
 	frames_run += 1
+	if spar and frames_run % 20 == 0 and core.cheat_state().get("can_win", false):
+		core.cheat("battlefill")
+		core.cheat("enemyhp:30000")
 	if not button_log.is_empty():
 		buttons_run.append(buttons)
 	if not error.is_empty():
@@ -1428,6 +1671,8 @@ func _step(buttons: int) -> void:
 ## cutting the recording.
 ## target=<letters> (R, D, L, U: the pad's directions): another enemy than the game's own choice is hit. On the first
 ## Deathblow turn the letters are pressed in the attack mode before the first button, AUTO_GAP frames apart (the cursor
+## until=<slot> (15.12.2026, for a hero who does not act first: Maria): the turns are played as said (a hero with no
+## Deathblow queued guards) until that party slot's command ring is up; the script then goes on from there.
 ## moves from the battle's first default, the first enemy slot); at every turn's end the game aims each slot at the enemy
 ## with the lowest HP (AimBattleSlot), and as enemyhp gives them all the same HP as a turn starts, that is the enemy the
 ## turn before hit: later turns start on the aimed enemy with no presses. Each turn checks it by the cheat state's HP
@@ -1440,6 +1685,7 @@ func _start_auto(text: String) -> void:
 	auto_target = ""
 	auto_aimed = false
 	auto_target_enemy = -1
+	auto_until = -1
 	for part in parts.slice(1):
 		var pair := part.split("=")
 		if pair[0] == "calm":
@@ -1451,6 +1697,8 @@ func _start_auto(text: String) -> void:
 					push_error("xeno: @auto target= takes R, D, L, U: " + pair[1])
 					auto_target = ""
 					break
+		elif pair[0] == "until":
+			auto_until = int(pair[1])
 		elif pair[0] == "report":
 			for at in pair[1].split("+"):
 				auto_report.append(int(at))
@@ -1540,9 +1788,14 @@ func _auto_buttons() -> int:
 				return 0
 			auto_actor = acting
 			auto_calm_seen = 0
+			if auto_until >= 0 and acting == auto_until:
+				# until=: that slot's ring is up - the script goes on from here (the turns before it were guarded).
+				print("xeno: auto until: slot %d has the ring, frame %d" % [acting, frames_run])
+				auto_active = false
+				return 0
 			var queue: Array = auto_queue.get(acting, [])
 			if queue.is_empty():
-				if left == 0:
+				if left == 0 and auto_until < 0:
 					print("xeno: auto finished, frame %d rendered %d" % [frames_run, Engine.get_process_frames()])
 					auto_active = false
 					return 0
@@ -1708,30 +1961,42 @@ func _only_failed_waiting() -> bool:
 func _pump_textures(budget_usec: int, frame_started: int = -1) -> void:
 	for key in core.wanted_textures():
 		_start_picture(key)
+	_pump_prefetch()
 	last_upload_usec = 0
 	if loading.is_empty():
 		return
 	var started := Time.get_ticks_usec()
-	# The frame's budget counts from its start (its game frames and build), or from now.
+	# The frame's budget counts from its start (its game frames and build), or from now. Past it only figures' pictures
+	# (small) go up, for LATE_PICTURES_USEC: a frame slow every time would else never take one loaded ahead.
 	var since := frame_started if frame_started >= 0 else started
-	if started - since >= budget_usec:
-		return
+	var late := started - since >= budget_usec
+	if late:
+		since = started
+		budget_usec = LATE_PICTURES_USEC
 	var uploaded := 0
 	for key in loading.keys():
+		if late and not figure_group.has(key):
+			continue
 		var entry: Array = loading[key]
 		if not WorkerThreadPool.is_task_completed(entry[1]):
 			continue
 		WorkerThreadPool.wait_for_task_completion(entry[1])
 		var image: Image = core.take_built(entry[0])
 		loading.erase(key)
+		var ahead := prefetch_loading.has(key)
+		prefetch_loading.erase(key)
 		if String(key).begins_with("page:") and entry[2] != page_loads:
 			continue
 		if image == null or image.has_meta("failed"):
 			failed[key] = true
 			continue
-		textures[key] = ImageTexture.create_from_image(image)
+		if not _keep_picture(key, image):
+			continue
 		core.mark_texture_ready(key)
 		_note_ready(key)
+		# Loaded ahead of need: counted as this scene's, so it is dropped like the others if it is never drawn.
+		if ahead:
+			_touch_scene_picture(key)
 		uploaded += 1
 		if Time.get_ticks_usec() - since >= budget_usec:
 			break
@@ -1741,16 +2006,124 @@ func _pump_textures(budget_usec: int, frame_started: int = -1) -> void:
 		upload_usec_longest = maxi(upload_usec_longest, last_upload_usec)
 
 
-## A picture the bridge asked for starts building on a worker (unless it is loaded, loading or could not be read).
-func _start_picture(key: String) -> void:
-	if hd_log != null and not hd_wanted_at.has(key):
+## A picture the bridge asked for starts building on a worker (unless it is loaded, loading or could not be read). Ahead:
+## asked for ahead of need (prefetch), built at low priority and counted in prefetch_loading.
+func _start_picture(key: String, ahead: bool = false) -> void:
+	if not ahead and figure_group.has(key) and not figures_asked.has(figure_group[key]):
+		# A figure drawn for the first time, or again after its pictures were dropped: all of them, before the others.
+		figures_asked[figure_group[key]] = true
+		var mates: Array = figure_mates[figure_group[key]].duplicate()
+		mates.append_array(prefetch_queue)
+		prefetch_queue = mates
+	if hd_log != null and not ahead and not hd_wanted_at.has(key):
 		hd_wanted_at[key] = [frames_run, Time.get_ticks_usec()]
 	if textures.has(key) or loading.has(key) or failed.has(key):
 		return
+	if pictures_paused_until > 0:
+		# The video memory was refused a moment ago: nothing is asked of it until the pause is over.
+		if Time.get_ticks_usec() < pictures_paused_until:
+			core.forget_texture(key)
+			return
+		pictures_paused_until = 0
 	var job := core.texture_job(key)
 	# The pack's own pictures (small, waited for by the frame drawing them, hd_sync) go ahead of the scenery's pages.
-	var task := WorkerThreadPool.add_task(core.build_job.bind(job), hd_sync and not key.begins_with("page:"), "xeno picture")
+	var task := WorkerThreadPool.add_task(core.build_job.bind(job), hd_sync and not ahead and not key.begins_with("page:"), "xeno picture")
 	loading[key] = [job, task, page_loads]
+	if ahead:
+		prefetch_loading[key] = true
+
+
+## The pictures asked for ahead of need, a few at a time (PREFETCH_AT_ONCE): one a frame asks for meanwhile starts at
+## once and at high priority (_start_picture), and the queue skips it when its turn comes.
+func _pump_prefetch() -> void:
+	prefetch_queue.append_array(core.prefetch_textures())
+	while prefetch_loading.size() < PREFETCH_AT_ONCE and not prefetch_queue.is_empty():
+		var key: String = prefetch_queue.pop_front()
+		if textures.has(key) or loading.has(key) or failed.has(key):
+			continue
+		# A model's page asked for ahead (a battle's 3D objects): not once VRAM holds something else under it.
+		if key.begins_with("page:") and not core.page_current(key):
+			continue
+		_start_picture(key, true)
+
+
+## A picture's texture made and counted; false when the video memory was refused (the bridge will ask for it again).
+func _keep_picture(key: String, image: Image) -> bool:
+	pictures_made += 1
+	var refused := pictures_paused_until > 0 and Time.get_ticks_usec() < pictures_paused_until
+	var texture: ImageTexture = null
+	if not refused:
+		var started := Time.get_ticks_usec()
+		texture = ImageTexture.create_from_image(image)
+		refused = texture == null or (pictures_refuse_at > 0 and pictures_made == pictures_refuse_at) \
+			or (RenderingServer.get_rendering_device() != null and not RenderingServer.texture_get_rd_texture(texture.get_rid()).is_valid())
+		if refused:
+			pictures_refused += 1
+			pictures_limit = maxi(mini(pictures_limit, pictures_held / 4 * 3), PICTURES_LEAST_MB * 1048576)
+			pictures_paused_until = Time.get_ticks_usec() + PICTURES_PAUSE_USEC
+			pictures_tight = "refused"
+			print("xeno: video memory refused (%d times), %d MB of pictures held, the limit now %d MB" % [pictures_refused, pictures_held >> 20, pictures_limit >> 20])
+			if pictures_noted_at == 0 or Time.get_ticks_msec() - pictures_noted_at > 60000:
+				pictures_noted_at = Time.get_ticks_msec()
+				_show_note(_t("Видеопамять кончилась: сохранитесь (F5) и закройте лишние программы, например браузер"))
+		elif Time.get_ticks_usec() - started >= PICTURES_SLOW_USEC and pictures_tight.is_empty() and frames_run >= pictures_check_at:
+			pictures_tight = "slow upload"
+	if refused:
+		core.forget_texture(key)
+		return false
+	_uncount_picture(key)
+	textures[key] = texture
+	picture_bytes[key] = image.get_data_size()
+	picture_drawn[key] = frames_run
+	pictures_held += picture_bytes[key]
+	pictures_most = maxi(pictures_most, pictures_held)
+	return true
+
+
+func _uncount_picture(key: String) -> void:
+	pictures_held -= int(picture_bytes.get(key, 0))
+	picture_bytes.erase(key)
+	picture_drawn.erase(key)
+
+
+## Before a frame is built: the pictures drawn longest ago dropped while they are over the limit, or all but the latest
+## when the video memory is tight (pictures_tight). The bridge then builds the frame knowing they are gone.
+func _trim_pictures() -> void:
+	if pictures_tight.is_empty() and (pictures_held <= pictures_limit or frames_run < pictures_check_at):
+		return
+	pictures_check_at = frames_run + 30
+	var tight := pictures_tight
+	pictures_tight = ""
+	var fresh := PICTURES_FRESH if tight.is_empty() else PICTURES_FRESH_TIGHT
+	var target := pictures_limit / 5 * 4 if tight.is_empty() else 0
+	var old: Array = picture_drawn.keys().filter(func(key): return frames_run - int(picture_drawn[key]) > fresh)
+	old.sort_custom(func(a, b): return picture_drawn[a] < picture_drawn[b])
+	var held := pictures_held
+	var dropped := {}
+	for key in old:
+		if pictures_held <= target:
+			break
+		dropped[key] = true
+		_uncount_picture(key)
+		textures.erase(key)
+		scene_pictures.erase(key)
+		world_charts.erase(key)
+		core.forget_texture(key)
+	if dropped.is_empty():
+		return
+	for key in materials.keys():
+		if dropped.has(String(key).get_slice("|", 2)):
+			materials.erase(key)
+	# A figure none of whose pictures is left is asked for whole again when it is next drawn.
+	var left := {}
+	for key in picture_bytes:
+		if figure_group.has(key):
+			left[figure_group[key]] = true
+	for key in dropped:
+		if figure_group.has(key) and not left.has(figure_group[key]):
+			figures_asked.erase(figure_group[key])
+	print("xeno: %d pictures dropped (%s), %d MB -> %d MB held, %d pictures left" % [dropped.size(), tight if not tight.is_empty() else "over %d MB" % (pictures_limit >> 20),
+		held >> 20, pictures_held >> 20, picture_bytes.size()])
 
 
 func _note_ready(key: String) -> void:
@@ -1766,30 +2139,50 @@ func _load_pictures_now() -> bool:
 	for key in core.wanted_textures():
 		_start_picture(key)
 		if not String(key).begins_with("page:") and loading.has(key):
-			now.append(key)
+			# A figure's whole frame first: it is what stands for all its pieces.
+			if figure_group.has(key):
+				now.push_front(key)
+			else:
+				now.append(key)
 	if now.is_empty():
 		return false
 	var started := Time.get_ticks_usec()
 	# Live play waits within a quarter of the sound's lead from the process's start; scripted runs wait for all.
 	var until := process_started + sound_lead * 250000 / core.sound_rate() if script_steps.is_empty() and sound_lead > 0 else 0
+	# A figure's whole frame is waited for within half of the lead (33 ms of 67): a set's first frame (Elly's run, 2403_0,
+	# 23.12.2026, DEBUG.md 1) is asked for only as it shows, and a quarter had often passed by then.
+	var until_figure := process_started + sound_lead * 500000 / core.sound_rate() if until > 0 else 0
 	var loaded := false
+	var late_started := 0
 	for key in now:
 		var entry: Array = loading[key]
-		if until > 0 and Time.get_ticks_usec() >= until:
-			# Past the frame's time: the rest go up as the workers finish them (_pump_textures), VRAM's texels meanwhile.
-			hd_sync_deferred += 1
-			continue
+		var late := until > 0 and Time.get_ticks_usec() >= (until_figure if figure_group.has(key) else until)
+		if late:
+			# Past the frame's time: one already built goes up all the same (LATE_PICTURES_USEC), for the next build to
+			# draw (this frame is not built again for it); the rest as the workers finish them, VRAM's texels meanwhile.
+			var late_now := Time.get_ticks_usec()
+			if not WorkerThreadPool.is_task_completed(entry[1]) or (late_started > 0 and late_now - late_started >= LATE_PICTURES_USEC):
+				hd_sync_deferred += 1
+				continue
+			if late_started == 0:
+				late_started = late_now
 		WorkerThreadPool.wait_for_task_completion(entry[1])
 		var image: Image = core.take_built(entry[0])
 		loading.erase(key)
+		prefetch_loading.erase(key)
 		if image == null or image.has_meta("failed"):
 			failed[key] = true
 			continue
-		textures[key] = ImageTexture.create_from_image(image)
+		if not _keep_picture(key, image):
+			continue
 		core.mark_texture_ready(key)
 		_note_ready(key)
 		hd_sync_loaded += 1
-		loaded = true
+		if late:
+			# Counted as this scene's (as one loaded ahead is), so it is dropped like the others if it is never drawn.
+			_touch_scene_picture(key)
+		else:
+			loaded = true
 	var spent := Time.get_ticks_usec() - started
 	hd_sync_usec_longest = maxi(hd_sync_usec_longest, spent)
 	last_upload_usec += spent
@@ -1880,7 +2273,17 @@ func _refresh() -> void:
 		# Where the game is (program, map, screen) whenever it changes, with the game frame and the live run's time.
 		last_place = place
 		print("xeno: now program %s at game frame %d, %.3f s" % [place, frames_run, (Time.get_ticks_usec() - live_started) / 1e6 if live_started > 0 else 0.0])
+		print("xeno: pictures %d, %d MB held (at most %d, limit %d), textures %.0f MB, video memory %.0f MB" % [picture_bytes.size(), pictures_held >> 20, pictures_most >> 20, pictures_limit >> 20,
+			Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0, Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0])
+		if pictures_log:
+			var kinds := {}
+			for key in picture_bytes:
+				var kind := "page" if String(key).begins_with("page:") else "scene" if scene_pictures.has(key) else "chart" if world_charts.has(key) else "other"
+				kinds[kind] = int(kinds.get(kind, 0)) + int(picture_bytes[key])
+				kinds[kind + "_n"] = int(kinds.get(kind + "_n", 0)) + 1
+			print("xeno: kinds ", kinds)
 	_follow_pictures(info)
+	_trim_pictures()
 	var started := Time.get_ticks_usec()
 	# A battle is drawn as the PS1 draws it: unlit, in its frame's drawing order (the bridge says so, info.unlit).
 	var unlit: bool = info.get("unlit", false)
@@ -1899,20 +2302,32 @@ func _refresh() -> void:
 	if info.map_loads != page_loads:
 		# A new scene: its pages are other textures under the same keys (the bridge forgot them as ready itself).
 		page_loads = info.map_loads
+		prefetch_queue = prefetch_queue.filter(func(key): return not String(key).begins_with("page:"))
 		for key in textures.keys():
 			if String(key).begins_with("page:"):
 				textures.erase(key)
+				_uncount_picture(key)
 		var dropped := {}
 		# What this frame draws is kept (10.12.2026): the world was built above with the bridge's pictures ready, so a
 		# picture last drawn scenes ago and drawn again now (Fei standing, map 49) was dropped under it, and its material
 		# made without a texture stayed a grey box.
 		for surface in surfaces:
 			_touch_scene_picture(String(surface[1]))
+		# A figure any picture of which was drawn lately keeps all of them (figure_group).
+		var live := {}
+		for key in scene_pictures.keys():
+			if figure_group.has(key) and page_loads - int(scene_pictures[key]) <= scene_pictures_kept:
+				live[figure_group[key]] = true
 		for key in scene_pictures.keys():
 			if page_loads - int(scene_pictures[key]) > scene_pictures_kept:
+				if figure_group.has(key):
+					if live.has(figure_group[key]):
+						continue
+					figures_asked.erase(figure_group[key])
 				dropped[key] = true
 				scene_pictures.erase(key)
 				textures.erase(key)
+				_uncount_picture(key)
 				core.forget_texture(key)
 		if not dropped.is_empty():
 			print("xeno: %d scene pictures dropped (not drawn for %d scenes), %d kept" % [dropped.size(), scene_pictures_kept, scene_pictures.size()])
@@ -2017,7 +2432,9 @@ func _follow_pictures(info: Dictionary) -> void:
 		if taken > 0:
 			var shown := get_viewport().get_texture().get_image()
 			if shown != null:
-				_set_texture("cover:", core.take_screen_picture(shown, taken))
+				var whole := core.take_screen_picture(shown, taken)
+				_set_texture("cover:", whole)
+				_keep_screen(taken, whole)
 	var picture: int = info.get("movie_picture", 0)
 	if picture != movie_shown:
 		movie_shown = picture
@@ -2037,6 +2454,27 @@ func _follow_pictures(info: Dictionary) -> void:
 				movie_subtitle_shown = 0
 	_follow_movie(info)
 	_follow_disc(info)
+
+
+## The window's last pictures of the screen, each under its own key: a map may draw the screen the field copied into VRAM
+## (map 155's frozen room, 24.12.2026) after a newer one was taken for a fade. As many as the bridge counts on
+## (xeno_session.cpp, ScreensKept).
+const SCREENS_KEPT := 3
+var screens_kept: Array[String] = []
+func _keep_screen(taken: int, image: Image) -> void:
+	var key := "screen:%d:" % taken
+	screens_kept.erase(key)
+	screens_kept.append(key)
+	_set_texture(key, image)
+	while screens_kept.size() > SCREENS_KEPT:
+		_drop_picture(screens_kept.pop_front())
+
+
+func _drop_picture(key: String) -> void:
+	textures.erase(key)
+	for material_key in materials.keys():
+		if String(material_key).contains(key):
+			materials.erase(material_key)
 
 
 ## The game asks for a disc the bridge has not found (the story's "INSERT DISC 2", a save of the other disc): a line over
@@ -2308,6 +2746,7 @@ func _load_state_file(newest: String) -> void:
 
 ## What the display drew from the game before a state was loaded: forgotten, so nothing of it shows or sounds again.
 func _forget_game() -> void:
+	win_pending = -1
 	_stop_movie_video()
 	movie_target = ""
 	for source in VRAM_SOURCES:
@@ -2315,6 +2754,8 @@ func _forget_game() -> void:
 	cover_taken = 0
 	movie_shown = -1
 	movie_subtitle_shown = 0
+	while not screens_kept.is_empty():
+		_drop_picture(screens_kept.pop_back())
 	for key in ["movie:", "movie_subtitle:", "cover:"]:
 		textures.erase(key)
 		for material_key in materials.keys():
@@ -2441,6 +2882,8 @@ func _frame_report() -> void:
 		"; waiting on disc %d, not found in %s" % [int(before.get("disc_wanted", 0)), before.get("disc_wanted_folder", "")] if int(before.get("disc_wanted", 0)) > 0 else ""])
 	lines.append("settings: hd %s, sprites from the pack %s (F3 %s; pack %s, %d pictures, by content %s), light %s, dark places brightened %d (%s, F7), battle flashes %d (%s, F8), turbo %d (Tab adds x%d), hd_sync %s, palette hold %s, shell language %s (from %s)" % [hd, hd_sprites, HD_NAMES[_hd_level()], pack_path, core.pack_pictures(), alias_found if alias_on else "off", lit,
 		dark_level, DARK_NAMES[dark_level], flash_level, FLASH_NAMES[flash_level], turbo_rate, TURBO_KEY_RATE, hd_sync, "on" if core.palette_hold() else "off (palhold=0)", ui_lang, ui_from])
+	lines.append("view: %s" % _view_line())
+	lines.append("controls: %s" % _controls_line())
 	lines.append("shot.png: the window as shown, %d x %d; pictures still loading %d, primitives drawn from VRAM while their picture loads %d (info.waiting)" % [shot.get_width(), shot.get_height(), still_loading, int(before.get("waiting", 0))])
 	lines.append("shot_plain.png: %s" % ("the same frame with the pack, the light and the brightening of dark places off (F3, F2, F7), set back after" if hd_was or lit_was or dark_was > 0 else "the pack and the light were off already: the same picture"))
 	if source.is_empty():
@@ -2577,6 +3020,9 @@ func _fail_in_window(text: String) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST and failed_to_start:
 		get_tree().quit(2)
+	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		# The right button's release goes to another window: the drag ends here.
+		view_dragging = false
 
 
 ## The pack as one zip, read in place (no 385,000 files to unpack): pack=<file>.zip, or <pack>.zip beside where the folder
@@ -2621,15 +3067,47 @@ func _has_files(folder: String) -> bool:
 func _read_frames_fix() -> void:
 	if not core.has_method("set_frames_fix") or String(core.pack_part_roots()["frames"]).is_empty():
 		return
-	var path := _from_root(FRAMES_FIX)
-	if not FileAccess.file_exists(path):
-		return
-	var error: String = core.set_frames_fix(path)
-	if not error.is_empty():
-		push_warning("xeno: " + error)
-		return
-	scene_picture_roots.append(path)
-	print("xeno: whole frames fix read: ", path)
+	for file in [FRAMES_FIX]:
+		var path := _from_root(file)
+		if not FileAccess.file_exists(path):
+			continue
+		var error: String = core.set_frames_fix(path)
+		if not error.is_empty():
+			push_warning("xeno: " + error)
+			continue
+		scene_picture_roots.append(path)
+		_read_figure_groups(path)
+		print("xeno: whole frames fix read: ", path)
+
+
+## Which figure each whole frame of an archive belongs to (figure_group, figure_mates); a recoloured picture (a table) is
+## left to the bridge.
+func _read_figure_groups(path: String) -> void:
+	var started := Time.get_ticks_msec()
+	var text := ""
+	# The pack zip's own frames (2.0) through the bridge, which has the zip open; their pictures' names keep the "p/".
+	var in_pack: bool = core.has_method("pack_frames_text") and path == String(core.pack_part_roots()["frames"])
+	if in_pack:
+		text = core.pack_frames_text("index.txt")
+	else:
+		var zip := ZIPReader.new()
+		if zip.open(path) != OK:
+			return
+		text = zip.read_file("index.txt").get_string_from_utf8()
+		zip.close()
+	for line in text.split("\n", false):
+		var fields := line.strip_edges().split(" ", false)
+		if line.begins_with("#") or fields.size() < 9 or fields[7] != "0":
+			continue
+		var key: String = path + "/" + (fields[1] if in_pack else fields[1].get_file())
+		if figure_group.has(key):
+			continue
+		var group: String = path + "|" + fields[8]
+		figure_group[key] = group
+		if not figure_mates.has(group):
+			figure_mates[group] = []
+		figure_mates[group].append(key)
+	print("xeno: figures' groups: %d pictures, %d figures, %d ms" % [figure_group.size(), figure_mates.size(), Time.get_ticks_msec() - started])
 
 
 func _read_pack() -> String:
@@ -2668,6 +3146,8 @@ func _read_pack() -> String:
 					world_ground_root = String(roots["world"])
 				if not (String(roots["frames"]) + String(roots["ground"]) + String(roots["world"])).is_empty():
 					print("xeno: from the pack zip: whole frames '%s', ground '%s', world map ground '%s'" % [roots["frames"], roots["ground"], roots["world"]])
+				if not String(roots["frames"]).is_empty():
+					_read_figure_groups(String(roots["frames"]))
 				_read_frames_fix()
 		else:
 			push_warning("xeno: pack zip unusable (" + error + "), trying the pack folder")
@@ -2874,32 +3354,271 @@ func _input(event: InputEvent) -> void:
 		print("xeno: pad %d button %d" % [event.device, event.button_index])
 	elif event is InputEventJoypadMotion and absf(event.axis_value) > 0.5:
 		print("xeno: pad %d axis %d %.2f" % [event.device, event.axis, event.axis_value])
+	# The Controls tab waiting for a press takes it before the panel's own controls do (Godot's ui_* actions would move the
+	# focus or press a button with it).
+	if cheat_open and not capture.is_empty():
+		if _capture_event(event):
+			get_viewport().set_input_as_handled()
+		return
+	_view_event(event)
+
+
+## The mouse's and R3's part of the free view (_feed_view hands it to the core): the right button held turns by the
+## mouse's horizontal moves, the wheel zooms (forward nearer), the middle button or R3 puts the view back. Nothing is
+## captured: the cursor stays the player's (a drag past the screen's edge turns no further).
+func _view_event(event: InputEvent) -> void:
+	if not mouse_camera or unattended or cheat_open:
+		view_dragging = false
+		return
+	if event is InputEventMouseButton:
+		match event.button_index:
+			MOUSE_BUTTON_RIGHT:
+				view_dragging = event.pressed
+			MOUSE_BUTTON_MIDDLE:
+				view_reset = view_reset or event.pressed
+			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
+				if event.pressed:
+					# A smooth wheel or a touchpad gives its notches' share (factor); a plain wheel 0, a whole notch.
+					var notches: float = event.factor if event.factor > 0.0 else 1.0
+					view_zoom += VIEW_ZOOM_PER_NOTCH * notches * (1.0 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0)
+	elif event is InputEventMouseMotion and view_dragging:
+		view_turn += event.relative.x * VIEW_DEGREES_PER_COUNT * pow(3.0, (view_level - VIEW_LEVEL_DEFAULT) / 4.0)
+	elif event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_RIGHT_STICK and Input.is_joy_known(event.device):
+		view_reset = true
+
+
+## The view's input gathered since the last frame (and the right stick's for this one) given to the core where the player's
+## view moves: live play, the panel closed, the field or the world map shown (not a battle, a menu, a movie; the core
+## itself leaves out the field's menu and movies and a scene that has the camera). Elsewhere it is dropped.
+func _feed_view(delta: float) -> void:
+	if not mouse_camera or not bridge_view:
+		view_turn = 0.0
+		view_zoom = 0.0
+		view_reset = false
+		return
+	var rate := pow(2.0, (view_level - VIEW_LEVEL_DEFAULT) / 4.0)
+	for device in (Input.get_connected_joypads() if pads_read else []):
+		if not Input.is_joy_known(device):
+			continue
+		# The right stick, its axial dead zone left out and the rest stretched to a full push (Unreal's dead zone modifier).
+		for axis in [JOY_AXIS_RIGHT_X, JOY_AXIS_RIGHT_Y]:
+			var value := Input.get_joy_axis(device, axis)
+			var push := signf(value) * clampf((absf(value) - VIEW_STICK_DEAD_ZONE) / (1.0 - VIEW_STICK_DEAD_ZONE), 0.0, 1.0)
+			if axis == JOY_AXIS_RIGHT_X:
+				view_turn += push * VIEW_TURN_PER_SECOND * rate * delta
+			else:
+				# Pushed up (negative in Godot) farther, as Weltall's "-Gamepad_RightY".
+				view_zoom += push * VIEW_ZOOM_PER_SECOND * delta
+	if view_turn == 0.0 and view_zoom == 0.0 and not view_reset:
+		return
+	var screen := int(core.info().get("screen", 0))
+	# EScreenKind: 1 the field, 7 the world map.
+	if screen == 1 or screen == 7:
+		var error := core.add_view_input(view_turn, 0.0, view_zoom, view_reset)
+		view_inputs += 1
+		if view_reset or not error.is_empty():
+			print("xeno: view input turn %.2f zoom %.3f reset %s: '%s'" % [view_turn, view_zoom, view_reset, error])
+	view_turn = 0.0
+	view_zoom = 0.0
+	view_reset = false
+
+
+## The view as the last frame showed it, a line for the log (@viewlog, at= viewlog).
+func _log_view(when: String) -> void:
+	print("xeno: view %s: %s" % [when, _view_line()])
+
+
+## The view's line of F6's frame.txt and the log: the offsets the last frame was shown with and the player's set ones.
+func _view_line() -> String:
+	if not bridge_view:
+		return "unknown (this bridge has no view_state)"
+	var view: Dictionary = core.view_state()
+	if String(view.program).is_empty():
+		return "no field or world map runs (the game's own view)"
+	return "%s, shown zoom %.3f tilt %.2f turn %.2f (the game's own view %s, the player's offsets shown at %.2f); set zoom %.3f tilt %.2f turn %.2f; mouse camera %s (sensitivity %d), inputs given %d" % [
+		view.program, view.zoom, view.tilt, view.turn, view.game_view, view.weight, view.set_zoom, view.set_tilt, view.set_turn,
+		"on" if mouse_camera else "off", view_level, view_inputs]
+
+
+## The controls' line of F6's frame.txt: the keys and gamepad buttons that differ from the built-in ones, the stick.
+func _controls_line() -> String:
+	var changed := PackedStringArray()
+	var keys := {}
+	var pads := {}
+	var raws := {}
+	_default_tables(keys, pads, raws)
+	for name in PAD_ORDER:
+		if key_of[name] != keys[name]:
+			changed.append("%s key %s" % [name, OS.get_keycode_string(key_of[name])])
+		if pad_of[name] != pads[name]:
+			changed.append("%s pad %s" % [name, _pad_text(pad_of[name], true, true)])
+		if raw_pad_of[name] != raws[name]:
+			changed.append("%s raw pad %s" % [name, _pad_text(raw_pad_of[name], false, true)])
+	return "from %s; %s; analog movement %s, stick dead zone %.2f" % [controls_from, "built-in" if changed.is_empty() else ", ".join(changed),
+		"on" if analog_move else "off", stick_dead_zone]
+
+
+## For checks of live play (at= input=...): an event through Godot's input as a hand makes it (the panel, the capture, the
+## held keys, the mouse camera all see it): key:<physical keycode>:1|0, pad:<button>:1|0 and axis:<axis>:<value> (device
+## 0), mouse:<button>:1|0 (1 left, 2 right, 3 middle, 4 wheel up, 5 wheel down), move:<dx>:<dy>.
+func _test_input(spec: String) -> void:
+	var part := spec.split(":")
+	var event: InputEvent
+	match part[0]:
+		"key":
+			var key := InputEventKey.new()
+			key.physical_keycode = int(part[1]) as Key
+			key.keycode = key.physical_keycode
+			key.pressed = part[2] == "1"
+			event = key
+		"pad":
+			var button := InputEventJoypadButton.new()
+			button.button_index = int(part[1]) as JoyButton
+			button.pressed = part[2] == "1"
+			event = button
+		"axis":
+			var motion := InputEventJoypadMotion.new()
+			motion.axis = int(part[1]) as JoyAxis
+			motion.axis_value = float(part[2])
+			event = motion
+		"mouse":
+			var click := InputEventMouseButton.new()
+			click.button_index = int(part[1]) as MouseButton
+			click.pressed = part[2] == "1"
+			click.position = get_viewport().get_visible_rect().size / 2.0
+			event = click
+		"move":
+			var move := InputEventMouseMotion.new()
+			move.relative = Vector2(float(part[1]), float(part[2]))
+			move.position = get_viewport().get_visible_rect().size / 2.0
+			event = move
+		_:
+			push_error("xeno: at= input: unknown event " + spec)
+			return
+	print("xeno: input %s" % spec)
+	Input.parse_input_event(event)
 
 
 func _log_pads(_device := 0, _connected := true) -> void:
 	for device in Input.get_connected_joypads():
 		print("xeno: pad %d: %s (%s) mapped=%s" % [device, Input.get_joy_name(device), Input.get_joy_guid(device), Input.is_joy_known(device)])
+	if cheat_open:
+		_fill_controls()
 
 
-## The buttons held: keyboard, every gamepad's buttons, their left sticks as the directions.
+## The buttons held: the keys bound to them, every gamepad's buttons (by the bindings of a pad Godot's database knows or of
+## one it does not), their left sticks as the directions past the dead zone. With analog movement the stick's heading and
+## push and the directions only it holds go to the step too (stick_now): the core walks by them where no other direction
+## is held (FSession::Step).
 func _held() -> int:
 	var held := live_hold
+	for name in key_of:
+		if Input.is_physical_key_pressed(key_of[name]):
+			held |= 1 << PAD[name]
+	var from_stick := 0
+	var stick := Vector2.ZERO
+	var pads: Array = Input.get_connected_joypads() if pads_read else []
+	for device in pads:
+		var known := Input.is_joy_known(device)
+		var table: Dictionary = pad_of if known else raw_pad_of
+		for name in table:
+			if _pad_binding_held(device, table[name]):
+				held |= 1 << PAD[name]
+		if known:
+			for button in [JOY_BUTTON_LEFT_STICK, JOY_BUTTON_RIGHT_STICK]:
+				if Input.is_joy_button_pressed(device, button):
+					held |= 1 << PAD[JOY[button]]
+		var axes := Vector2(Input.get_joy_axis(device, JOY_AXIS_LEFT_X), Input.get_joy_axis(device, JOY_AXIS_LEFT_Y))
+		var directions := 0
+		if axes.x < -stick_dead_zone: directions |= 1 << PAD.left
+		if axes.x > stick_dead_zone: directions |= 1 << PAD.right
+		if axes.y < -stick_dead_zone: directions |= 1 << PAD.up
+		if axes.y > stick_dead_zone: directions |= 1 << PAD.down
+		if directions != 0 and from_stick == 0:
+			stick = axes
+		from_stick |= directions
+	analog_now = analog_move and bridge_view and not pads.is_empty()
+	if analog_now:
+		# As a DualShock in analog mode reports it: 0 left (top) .. 0x80 centre .. 0xFF right (bottom).
+		stick_now = [clampi(floori(128.0 + stick.x * 128.0), 0, 255), clampi(floori(128.0 + stick.y * 128.0), 0, 255), from_stick & ~held]
+	return held | from_stick
+
+
+## Whether a gamepad binding is held: a button pressed, or an axis (a trigger) pushed past half.
+func _pad_binding_held(device: int, binding: int) -> bool:
+	if binding >= AXIS_BINDING:
+		return Input.get_joy_axis(device, (binding - AXIS_BINDING) as JoyAxis) > 0.5
+	return binding >= 0 and Input.is_joy_button_pressed(device, binding as JoyButton)
+
+
+## The built-in bindings (KEYS, JOY with the triggers as L2 and R2, RAW_PAD and RAW_DIRECTIONS) by pad button name.
+func _default_tables(keys: Dictionary, pads: Dictionary, raws: Dictionary) -> void:
 	for key in KEYS:
-		if Input.is_physical_key_pressed(key):
-			held |= 1 << PAD[KEYS[key]]
-	for device in (Input.get_connected_joypads() if pads_read else []):
-		var buttons: Dictionary = JOY if Input.is_joy_known(device) else RAW_PAD.merged(RAW_DIRECTIONS)
-		for button in buttons:
-			if Input.is_joy_button_pressed(device, button):
-				held |= 1 << PAD[buttons[button]]
-		var stick := Vector2(Input.get_joy_axis(device, JOY_AXIS_LEFT_X), Input.get_joy_axis(device, JOY_AXIS_LEFT_Y))
-		if stick.x < -0.5: held |= 1 << PAD.left
-		if stick.x > 0.5: held |= 1 << PAD.right
-		if stick.y < -0.5: held |= 1 << PAD.up
-		if stick.y > 0.5: held |= 1 << PAD.down
-		if Input.is_joy_known(device) and Input.get_joy_axis(device, JOY_AXIS_TRIGGER_LEFT) > 0.5: held |= 1 << PAD.l2
-		if Input.is_joy_known(device) and Input.get_joy_axis(device, JOY_AXIS_TRIGGER_RIGHT) > 0.5: held |= 1 << PAD.r2
-	return held
+		keys[KEYS[key]] = key
+	for button in JOY:
+		if PAD_ORDER.has(JOY[button]):
+			pads[JOY[button]] = button
+	pads["l2"] = AXIS_BINDING + JOY_AXIS_TRIGGER_LEFT
+	pads["r2"] = AXIS_BINDING + JOY_AXIS_TRIGGER_RIGHT
+	for table in [RAW_PAD, RAW_DIRECTIONS]:
+		for button in table:
+			raws[table[button]] = button
+
+
+## The controls the player chose (user://settings.cfg [controls], written by the Controls tab), else the built-in ones;
+## runs with a script, a shot or quit_after keep the built-in ones (their inputs and pictures stay as recorded). A table
+## that names a reserved key, a pad button twice or misses one (the file edited by hand) is left at the built-in one.
+func _load_controls() -> void:
+	key_of.clear()
+	pad_of.clear()
+	raw_pad_of.clear()
+	_default_tables(key_of, pad_of, raw_pad_of)
+	controls_from = "built-in (unattended run)" if unattended else "built-in"
+	var kept := ConfigFile.new()
+	if unattended or kept.load(SETTINGS_FILE) != OK or not kept.has_section("controls"):
+		print("xeno: controls %s" % _controls_line())
+		return
+	controls_from = SETTINGS_FILE
+	for entry in [["key_", key_of, true], ["pad_", pad_of, false], ["rawpad_", raw_pad_of, false]]:
+		var table: Dictionary = entry[1]
+		var read := {}
+		for name in PAD_ORDER:
+			read[name] = int(kept.get_value("controls", entry[0] + name, table[name]))
+		var values := read.values()
+		var bad := values.size() != PAD_ORDER.size()
+		for value in values:
+			bad = bad or values.count(value) > 1 or (entry[2] and (value in RESERVED_KEYS or value <= 0)) or (not entry[2] and value < 0)
+		if bad:
+			push_warning("xeno: %s %s*: a reserved key, a binding twice or none: the built-in ones" % [SETTINGS_FILE, entry[0]])
+		else:
+			table.merge(read, true)
+	analog_move = bool(kept.get_value("controls", "analog", false))
+	stick_dead_zone = clampf(float(kept.get_value("controls", "dead_zone", STICK_DEAD_ZONE)), 0.2, 0.9)
+	mouse_camera = bool(kept.get_value("controls", "mouse_camera", false))
+	view_level = clampi(int(kept.get_value("controls", "sensitivity", VIEW_LEVEL_DEFAULT)), 1, 10)
+	print("xeno: controls %s; mouse camera %s (sensitivity %d)" % [_controls_line(), "on" if mouse_camera else "off", view_level])
+
+
+## The controls kept as they are now (every change of the tab); a run with a script never writes the player's file.
+func _save_controls() -> void:
+	if unattended:
+		print("xeno: controls not kept (a run with a script): %s" % _controls_line())
+		return
+	var settings := ConfigFile.new()
+	settings.load(SETTINGS_FILE)
+	for name in PAD_ORDER:
+		settings.set_value("controls", "key_" + name, key_of[name])
+		settings.set_value("controls", "pad_" + name, pad_of[name])
+		settings.set_value("controls", "rawpad_" + name, raw_pad_of[name])
+	settings.set_value("controls", "analog", analog_move)
+	settings.set_value("controls", "dead_zone", stick_dead_zone)
+	settings.set_value("controls", "mouse_camera", mouse_camera)
+	settings.set_value("controls", "sensitivity", view_level)
+	var error := settings.save(SETTINGS_FILE)
+	controls_from = SETTINGS_FILE
+	print("xeno: controls kept (error %d): %s; mouse camera %s (sensitivity %d)" % [error, _controls_line(), "on" if mouse_camera else "off", view_level])
+	if error != OK:
+		_controls_note(_t(" (не запомнено: ошибка %d)") % error)
 
 
 func _buttons_of(names: String) -> int:
@@ -3182,6 +3901,7 @@ func _material(layer: String, blend: int, texture: String, _run: int, vram_sourc
 			material.set_shader_parameter("hd_aniso", _texture(texture))
 			material.set_shader_parameter("anisotropic", true)
 		material.set_shader_parameter("from_page", texture.begins_with("page:"))
+		material.set_shader_parameter("page_mip_inset", page_mip_inset)
 		_set_kinds(material, blend, texture)
 	if blend != 0:
 		# The scene's blending surfaces after its opaque ones, sorted among themselves (the 2D layer is the canvas's, after them all).
@@ -3225,6 +3945,7 @@ func _drop_world_charts() -> void:
 	for key in dropped:
 		world_charts.erase(key)
 		textures.erase(key)
+		_uncount_picture(key)
 		core.forget_texture(key)
 	for key in materials.keys():
 		if dropped.has(String(key).get_slice("|", 2)):
@@ -3234,6 +3955,8 @@ func _drop_world_charts() -> void:
 
 ## A scene's own picture (scene_pictures) is noted as drawn in this scene.
 func _touch_scene_picture(key: String) -> void:
+	if picture_drawn.has(key):
+		picture_drawn[key] = frames_run
 	if key.is_empty() or key.begins_with("page:"):
 		return
 	if world_ground_root != "" and key.begins_with(world_ground_root):
@@ -3286,7 +4009,8 @@ func _shader(layer: String, source: String, blend: int) -> Shader:
 			# camera. A bridge without the feet: the pieces only go back, as before.
 			vertex += """
 	if (PROJECTION_MATRIX[3][3] > 0.5 && (CUSTOM3.w > 0.5 || (abs(NORMAL.x) < 0.02 && abs(NORMAL.y - 0.5) < 0.02 && abs(NORMAL.z - 0.866) < 0.02))) {
-		VERTEX /= %s;
+		// CUSTOM3.w below 1: a low pose's own nearness (the bridge's FeetMark).
+		VERTEX /= CUSTOM3.w > 0.5 && CUSTOM3.w < 0.99995 ? CUSTOM3.w : %s;
 		vec2 toward = INV_VIEW_MATRIX[2].xz;
 		if (CUSTOM3.w > 0.5 && dot(toward, toward) > 1e-4) {
 			toward = normalize(toward);
@@ -3324,6 +4048,16 @@ func _shader(layer: String, source: String, blend: int) -> Shader:
 		// Taps kept inside the piece's (or polygon's) own texels: its picture holds its neighbours too. On a page one
 		// texel further in where the polygon is wide enough (PAGE_INSET).
 		vec2 half_texel = (0.5 + inset) / vec2(textureSize(hd, 0));
+		if (from_page && page_mip_inset) {
+			// Drawn smaller than its picture, a page is read from its mipmaps, whose texels span several of its own: a tap
+			// half such a texel from the edge took the neighbouring tile's colour, a dotted light line along the polygons'
+			// joints. The inset grows with the mipmap read, up to a quarter of the polygon's own texels.
+			vec2 whole = vec2(textureSize(hd, 0));
+			vec2 along = dFdx(UV) * whole;
+			vec2 down = dFdy(UV) * whole;
+			float span = exp2(ceil(max(0.5 * log2(max(max(dot(along, along), dot(down, down)), 1.0)), 0.0)));
+			half_texel = max(half_texel, min(vec2(0.5 * span) + inset, 0.25 * abs(texels.zw - texels.xy) * whole) / whole);
+		}
 		vec2 low = min(texels.xy, texels.zw) + half_texel;
 		vec2 high = max(texels.xy, texels.zw) - half_texel;
 		at = clamp(at, min(low, high), max(low, high));
@@ -3503,6 +4237,11 @@ void fragment() {
 ## filled again. Returns the bridge's answer: empty, or why it was not done.
 func _cheat(command: String) -> String:
 	var error := core.cheat(command)
+	if command == "win" and error == "a battle menu is open":
+		# The battle must not end over an open list or Billy's ammunition window (DEBUG.md 20): _step closes it first.
+		if win_pending < 0:
+			win_pending = 0
+		error = ""
 	print("xeno: cheat %s '%s' %s" % [command, error, core.cheat_state()])
 	if cheat_open:
 		_fill_cheat_panel()
@@ -3522,16 +4261,24 @@ func _cheat_why(error: String) -> String:
 			return _t("уже последний уровень")
 		"the list is full":
 			return _t("список полон")
+		"a battle menu is open":
+			return _t("открыто меню боя")
 		"nothing more to learn now":
 			return _t("сейчас учить больше нечего: следующий приём требует уровня или открывается сюжетом")
 	return error
 
 
 ## F1: the panel opened (the game stands: no frames, its sound paused where it is) or closed (the game and its sound go
-## on from where they stood: nothing queued while it was open, so nothing stale plays). Tab: 0 party, 1 fast run, 2 items.
+## on from where they stood: nothing queued while it was open, so nothing stale plays). Tab: 0 party, 1 fast run, 2 items,
+## 3 controls.
 func _toggle_cheat_panel(tab := -1) -> void:
 	cheat_open = not cheat_open if tab < 0 else true
 	cheat_layer.visible = cheat_open
+	# A press the Controls tab waited for is not taken once it closes; the mouse's drag ends.
+	capture = {}
+	view_dragging = false
+	if cheat_ui.has("controls_note"):
+		cheat_ui.controls_note.text = ""
 	if sound_player != null:
 		sound_player.stream_paused = cheat_open
 	if cheat_open:
@@ -3727,6 +4474,253 @@ func _build_cheat_panel() -> void:
 	items.add_child(_cheat_label("Названия — из таблиц диска (на обоих дисках английские). Предмет кладётся, как его кладёт сама игра: в ячейку с ним или в первую свободную, не больше 99.", Color(0.7, 0.7, 0.75), 1140))
 	cheat_ui.items_held = _cheat_label("", Color(0.85, 0.85, 0.9), 1140)
 	items.add_child(cheat_ui.items_held)
+	_build_controls_tab(tabs)
+
+
+## The Controls tab: each of the pad's 14 buttons with its key and its gamepad button (pressed: the next key or gamepad
+## press taken for it, _capture_event), the left stick's analog movement and dead zone, the free view's switch and
+## sensitivity; every change kept at once (_save_controls).
+func _build_controls_tab(tabs: TabContainer) -> void:
+	var page := HBoxContainer.new()
+	page.add_theme_constant_override("separation", 24)
+	tabs.add_child(page)
+	tabs.set_meta("ui_ru_items", ["Партия и деньги", "Быстрая игра", "Предметы", "Управление"])
+	_relabel(tabs)
+	# The buttons scroll where the panel is too short for the 14 rows.
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(560, 0)
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus = true
+	page.add_child(scroll)
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.add_theme_constant_override("h_separation", 12)
+	grid.add_theme_constant_override("v_separation", 3)
+	scroll.add_child(grid)
+	for text in ["Кнопка PlayStation", "Клавиша", "Геймпад"]:
+		grid.add_child(_cheat_label(text, Color(0.75, 0.85, 1.0)))
+	cheat_ui.key_buttons = {}
+	cheat_ui.pad_buttons = {}
+	for name in PAD_ORDER:
+		var label := _cheat_label(PAD_NAMES[name], Color(1, 1, 1))
+		label.custom_minimum_size.x = 170
+		grid.add_child(label)
+		for kind in ["key", "pad"]:
+			# Their faces are filled from the bindings (_fill_controls), not relabelled.
+			var button := Button.new()
+			button.custom_minimum_size.x = 170
+			button.add_theme_font_size_override("font_size", 16)
+			button.pressed.connect(func(): _start_capture(kind, name))
+			grid.add_child(button)
+			cheat_ui[kind + "_buttons"][name] = button
+	# The options beside them, scrolling too where the window is small; the reset first, always in sight.
+	var side_scroll := ScrollContainer.new()
+	side_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	side_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	side_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	side_scroll.follow_focus = true
+	page.add_child(side_scroll)
+	var side := VBoxContainer.new()
+	side.add_theme_constant_override("separation", 6)
+	side.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	side_scroll.add_child(side)
+	var reset := _cheat_button(side, "Всё по умолчанию", func():
+		capture = {}
+		key_of.clear()
+		pad_of.clear()
+		raw_pad_of.clear()
+		_default_tables(key_of, pad_of, raw_pad_of)
+		analog_move = false
+		stick_dead_zone = STICK_DEAD_ZONE
+		mouse_camera = false
+		view_dragging = false
+		view_level = VIEW_LEVEL_DEFAULT
+		_save_controls()
+		_fill_controls()
+		_controls_note(_t("Управление возвращено по умолчанию")))
+	reset.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	cheat_ui.controls_note = _cheat_label("", Color(1.0, 0.85, 0.35), 520)
+	side.add_child(cheat_ui.controls_note)
+	side.add_child(_controls_help("Клавиши F1–F9, F11, Esc, Tab и пробел заняты оболочкой. Клавиша или кнопка, уже занятая другой кнопкой, меняется с ней местами."))
+	cheat_ui.pad_label = _controls_help("")
+	side.add_child(cheat_ui.pad_label)
+	var analog := CheckButton.new()
+	_ui_text(analog, "Аналоговое движение левым стиком (скорость по наклону, как у DualShock)")
+	analog.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	analog.custom_minimum_size.x = 520
+	analog.toggled.connect(func(on: bool):
+		analog_move = on
+		_save_controls())
+	side.add_child(analog)
+	cheat_ui.analog = analog
+	cheat_ui.dead_zone = _controls_slider(side, "Мёртвая зона стика:", 0.2, 0.9, 0.05, func(value: float):
+		stick_dead_zone = value
+		_save_controls())
+	side.add_child(_controls_help("Наклон левого стика, с которого он нажимает стрелку (меньше — герой трогается от лёгкого наклона)."))
+	var camera_switch := CheckButton.new()
+	_ui_text(camera_switch, "Камера мышью и правым стиком")
+	camera_switch.toggled.connect(func(on: bool):
+		mouse_camera = on
+		view_dragging = false
+		_save_controls())
+	side.add_child(camera_switch)
+	cheat_ui.mouse_camera = camera_switch
+	cheat_ui.sensitivity = _controls_slider(side, "Чувствительность камеры:", 1, 10, 1, func(value: float):
+		view_level = int(value)
+		_save_controls())
+	side.add_child(_controls_help("Правая кнопка мыши зажата — поворот, колесо — ближе и дальше, средняя кнопка — вид как был; правый стик — поворот и приближение, R3 — вид как был. На поле и на карте мира, пока герой в ваших руках (в бою, в меню и в роликах — вид самой игры). Стрелки поворачиваются вместе с видом."))
+
+
+## A grey line of help on the Controls tab, a size smaller than the panel's ("": one filled later).
+func _controls_help(text: String) -> Label:
+	var label := _cheat_label(text, Color(0.7, 0.7, 0.75), 520)
+	label.add_theme_font_size_override("font_size", 16)
+	return label
+
+
+## A slider of the Controls tab with its name and its value beside it; returns the slider (its value label as meta).
+func _controls_slider(parent: Control, text: String, low: float, high: float, step: float, changed: Callable) -> HSlider:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	parent.add_child(row)
+	var label := _cheat_label(text, Color(1, 1, 1))
+	label.custom_minimum_size.x = 250
+	row.add_child(label)
+	var slider := HSlider.new()
+	slider.min_value = low
+	slider.max_value = high
+	slider.step = step
+	slider.custom_minimum_size = Vector2(200, 24)
+	slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(slider)
+	var shown := Label.new()
+	shown.custom_minimum_size.x = 50
+	row.add_child(shown)
+	slider.set_meta("shown", shown)
+	slider.set_meta("format", "%d" if step >= 1.0 else "%.2f")
+	slider.value_changed.connect(func(value: float):
+		shown.text = slider.get_meta("format") % value
+		changed.call(value))
+	return slider
+
+
+## The Controls tab filled from the bindings: each button's key and gamepad binding (of the first gamepad connected: a pad
+## Godot's database knows, or one it does not), the one waiting for a press marked, the switches and sliders.
+func _fill_controls() -> void:
+	if not cheat_ui.has("key_buttons"):
+		return
+	var pads: Array = Input.get_connected_joypads() if pads_read else []
+	var known: bool = pads.is_empty() or Input.is_joy_known(pads[0])
+	var table: Dictionary = pad_of if known else raw_pad_of
+	for name in PAD_ORDER:
+		var waiting: String = capture.get("kind", "") if capture.get("name", "") == name else ""
+		cheat_ui.key_buttons[name].text = _t("нажмите…") if waiting == "key" else OS.get_keycode_string(key_of[name])
+		cheat_ui.pad_buttons[name].text = _t("нажмите…") if waiting == "pad" else _pad_text(table[name], known)
+	if pads.is_empty():
+		cheat_ui.pad_label.text = _t("Геймпад не подключён: показаны кнопки геймпада из базы Godot (раскладка Xbox)")
+	else:
+		cheat_ui.pad_label.text = (_t("Геймпад: %s") if known else _t("Геймпад: %s (его нет в базе Godot: кнопки по номерам)")) % Input.get_joy_name(pads[0])
+	cheat_ui.analog.set_pressed_no_signal(analog_move)
+	cheat_ui.mouse_camera.set_pressed_no_signal(mouse_camera)
+	for entry in [[cheat_ui.dead_zone, stick_dead_zone], [cheat_ui.sensitivity, view_level]]:
+		var slider: HSlider = entry[0]
+		slider.set_value_no_signal(entry[1])
+		slider.get_meta("shown").text = slider.get_meta("format") % slider.value
+
+
+## A gamepad binding as the tab shows it: a known pad's button by its layout's name, a trigger, else by its number (in
+## English for the log and the frame report).
+func _pad_text(binding: int, known: bool, english := false) -> String:
+	var button_line: String = "button %d" if english else _t("кнопка %d")
+	if binding >= AXIS_BINDING:
+		var axis := binding - AXIS_BINDING
+		if known and axis == JOY_AXIS_TRIGGER_LEFT:
+			return "LT"
+		if known and axis == JOY_AXIS_TRIGGER_RIGHT:
+			return "RT"
+		return ("axis %d" if english else _t("ось %d")) % axis
+	if known or RAW_DIRECTIONS.has(binding):
+		return KNOWN_PAD_NAMES.get(binding, button_line % binding)
+	# An unknown pad's buttons are printed on it from 1.
+	return button_line % (binding + 1)
+
+
+## A line under the tab's title (what the last press did), printed too.
+func _controls_note(text: String) -> void:
+	print("xeno: controls note ", text)
+	if cheat_ui.has("controls_note"):
+		cheat_ui.controls_note.text = text
+
+
+## A button of the tab pressed: the next key (or gamepad press) is taken for that pad button.
+func _start_capture(kind: String, name: String) -> void:
+	capture = {"kind": kind, "name": name}
+	_fill_controls()
+	_controls_note((_t("%s: нажмите клавишу (Esc — отмена)") if kind == "key" else _t("%s: нажмите кнопку или курок геймпада (Esc — отмена)")) % _t(PAD_NAMES[name]))
+
+
+## An event while the tab waits for a press: Esc cancels; a key (waiting for a key), a gamepad button or a trigger pushed
+## past half (waiting for the gamepad) is bound. Returns whether the event is the tab's (kept from the panel's controls):
+## every key and gamepad event while it waits, the mouse's not.
+func _capture_event(event: InputEvent) -> bool:
+	var name: String = capture.name
+	if event is InputEventKey:
+		if not event.pressed or event.echo:
+			return true
+		var key: int = event.physical_keycode
+		if key == KEY_ESCAPE:
+			capture = {}
+			_fill_controls()
+			_controls_note(_t("Отменено"))
+		elif capture.kind == "key":
+			_bind_key(name, key)
+		return true
+	if event is InputEventJoypadButton:
+		if capture.kind == "pad" and event.pressed:
+			_bind_pad(name, event.button_index, Input.is_joy_known(event.device))
+		return true
+	if event is InputEventJoypadMotion:
+		var known := Input.is_joy_known(event.device)
+		# A trigger (any axis but the left stick's on a pad Godot does not know); the sticks are the directions.
+		var trigger: bool = event.axis in [JOY_AXIS_TRIGGER_LEFT, JOY_AXIS_TRIGGER_RIGHT] if known else event.axis > JOY_AXIS_LEFT_Y
+		if capture.kind == "pad" and trigger and event.axis_value > 0.6:
+			_bind_pad(name, AXIS_BINDING + event.axis, known)
+		return true
+	return false
+
+
+## A key bound to a pad button: a reserved one refused; one another button had changes places with this one's.
+func _bind_key(name: String, key: int) -> void:
+	capture = {}
+	if key in RESERVED_KEYS or key == KEY_NONE:
+		_fill_controls()
+		_controls_note(_t("Клавиша %s занята оболочкой (F1–F9, F11, Esc, Tab, пробел): выберите другую") % OS.get_keycode_string(key))
+		return
+	var other: Variant = key_of.find_key(key)
+	var note := _t("%s: клавиша %s") % [_t(PAD_NAMES[name]), OS.get_keycode_string(key)]
+	if other != null and other != name:
+		key_of[other] = key_of[name]
+		note = _t("%s: клавиша %s; она была у кнопки «%s», та получила %s") % [_t(PAD_NAMES[name]), OS.get_keycode_string(key), _t(PAD_NAMES[other]), OS.get_keycode_string(key_of[other])]
+	key_of[name] = key
+	_save_controls()
+	_fill_controls()
+	_controls_note(note)
+
+
+## A gamepad press bound to a pad button, in the table of its kind of pad; one another button had changes places.
+func _bind_pad(name: String, binding: int, known: bool) -> void:
+	capture = {}
+	var table: Dictionary = pad_of if known else raw_pad_of
+	var other: Variant = table.find_key(binding)
+	var note := _t("%s: геймпад %s") % [_t(PAD_NAMES[name]), _pad_text(binding, known)]
+	if other != null and other != name:
+		table[other] = table[name]
+		note = _t("%s: геймпад %s; это было у кнопки «%s», та получила %s") % [_t(PAD_NAMES[name]), _pad_text(binding, known), _t(PAD_NAMES[other]), _pad_text(table[other], known)]
+	table[name] = binding
+	_save_controls()
+	_fill_controls()
+	_controls_note(note)
 
 
 ## A label of the panel (its text in Russian, shown in the shell's language; "": one filled later); with a width, wrapped
@@ -3814,6 +4808,7 @@ func _fill_cheat_panel() -> void:
 	for entry in state.items:
 		held.append("%s ×%d" % [entry[1], entry[2]])
 	cheat_ui.items_held.text = _t("В сумке (предметы): ") + (", ".join(held) if not held.is_empty() else _t("пусто"))
+	_fill_controls()
 
 
 ## A hero's Deathblows in a line: how many of its list are learned, the next the game's routine would teach and the level it

@@ -42,6 +42,8 @@ namespace godot
 		Array open_messages() const;
 		String set_pack(const String& folder);
 		Dictionary pack_part_roots() const;
+		/** A text of the whole frames inside the pack zip (FSession::PackFramesText). */
+		String pack_frames_text(const String& name) const;
 		String set_frames_fix(const String& path);
 		int pack_pictures() const;
 		void set_options(bool hd, bool original_shadows, bool soft_shadows, bool hd_sprites = true);
@@ -80,7 +82,15 @@ namespace godot
 		Dictionary write_report_state(const String& path);
 		/** F6's text of the frame shown, built again without a step (FSession::FrameReport). */
 		String frame_report();
-		String step(int buttons, int stick_x, int stick_y, bool analog);
+		/** A frame with the buttons held; the left stick (0..255, 128 the centre) and the directions only it holds (FSession::Step). */
+		String step(int buttons, int stick_x, int stick_y, bool analog, int stick_buttons = 0);
+		/**
+		 * The player's view input for the running field or world map (FSession::AddViewInput): turn and tilt in degrees,
+		 * zoom in halvings of the distance (positive nearer), reset to the starting framing; empty, or why not.
+		 */
+		String add_view_input(double turn, double tilt, double zoom, bool reset);
+		/** The view as the last frame showed it (FSession::ViewState): {program, shown, zoom, tilt, turn, game_view, weight, set_zoom, set_tilt, set_turn}. */
+		Dictionary view_state() const;
 		int vblanks_per_frame() const;
 		double vblank_seconds() const;
 		/** Live play: the vertical blanks due as real time passes (Weltall's FTickClock: at most 4 after a stall). */
@@ -161,6 +171,9 @@ namespace godot
 		void mark_texture_ready(const String& key);
 		void forget_texture(const String& key);
 		PackedStringArray wanted_textures();
+		/** Pictures asked for ahead of need (a whole frame's group-mates), to load a few at a time after the wanted ones. */
+		PackedStringArray prefetch_textures();
+		bool page_current(const String& key);
 		/** A picture to load on a worker thread: a "page:" key (what it needs taken now) or a pack picture's path; returns the job. */
 		int texture_job(const String& key);
 		/** Builds a job's picture (on any thread); take_built then hands it over (null until it is built). */
@@ -176,6 +189,8 @@ namespace godot
 		struct FJob
 		{
 			bool bPage = false;
+			/** The page of a surface that moves every frame: kept compressed (FSession::PageChangesOften). */
+			bool bCompress = false;
 			std::string Path;
 			Xeno::FPageJob Page;
 		};

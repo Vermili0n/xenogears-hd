@@ -1,12 +1,12 @@
 XENOGEARS HD — how to play
 ==========================
 
-The HD pack. Download XenogearsHD_pack.zip (18.5 GB) and put it AS IT IS next to Play.cmd (or into the pack
+The HD pack. Download XenogearsHD_pack.zip (18.6 GB) and put it AS IT IS next to Play.cmd (or into the pack
 folder). Do not unpack it: since 1.9 it holds the HD pictures, the whole frames and the ground, and the game reads it in
 place, also when an unpacked pack folder from 1.8 is still there (that folder is then not used; delete it to free the
 disk). Unpacked, the new archive has no whole frames and no ground, and the game says so in a line over the picture. Links:
-   https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v1.9/XenogearsHD_pack.zip
-   mirror: https://drive.google.com/drive/folders/1iDPGPwMzi1GitigT3qMSdxENhRjSD68R?usp=sharing
+   https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.0/XenogearsHD_pack.zip
+   mirror: https://drive.google.com/drive/folders/1wATdKORHMvlJCTB3GWHqCixVP2y-ybcJ?usp=sharing
 If the link no longer works, the current one is on the project's page: https://github.com/Vermili0n/xenogears-hd
 Another name or place: Play.cmd pack=<file>.zip
 Voices with the Russian text: Play.cmd voices=ja (the undub's discs in Games, the common "UNDUB 2.0" too; the movies
@@ -41,8 +41,7 @@ Without the pack the game runs with the original PlayStation graphics.
 What the computer needs
 -----------------------
 Windows 10 or 11, 64-bit. A video card with Vulkan or DirectX 12 and a recent driver for it
-(NVIDIA, AMD or Intel, from the maker's site). About 10 GB of disk space (nearly all of it is the HD textures
-in the pack folder). Nothing has to be installed.
+(NVIDIA, AMD or Intel, from the maker's site). About 19 GB of disk space (nearly all of it is the HD pack). Nothing has to be installed.
 
 Controls
 --------
@@ -52,7 +51,9 @@ Keyboard: arrows — move; X — Cross (yes, action); Z — Circle (back);
 Gamepad:  A / B / X / Y — Cross / Circle / Square / Triangle; the D-pad or the left stick;
           LB / RB — L1 / R1; the triggers — L2 / R2; Start / Back — Start / Select.
 F1  — the cheat panel (the game pauses): levels, money, items, HP/EP, deathblows, random battles on/off, turbo,
-      and the "Language / Язык" button.
+      the "Language / Язык" button, and the Controls tab: any key and gamepad button for each button above, the stick's
+      dead zone, the camera with the mouse (off by default: hold the right button to turn, the wheel zooms, the middle
+      button puts the view back; the right stick and R3 do the same).
 Language: the mod's own lines (the F1 panel, the notes over the game, the window's title, the black window) are in
       English or Russian; the game's text is the one on the disc. The language is chosen by itself: Russian with
       the Russian disc or a Russian Windows, English otherwise. The F1 panel's "Language / Язык" button switches it
@@ -84,7 +85,7 @@ What does not work yet
   A save from the second disc (and an F5 quick save) loads as usual afterwards; the game finds disc 2 by itself.
   The game has been played to the end with this port on the Russian translation's discs; the American discs
   were played far less, and disc 2 of the American release was not tried at all.
-- Some characters and monsters are in the original pixels in places: the HD texture pack has no pictures for them.
+- A few characters and scenes keep the original pixels or the older drawings; most objects are not redrawn.
   The gear shop does not draw the gear's model.
 - The opening movie plays in HD with either disc, without the Russian subtitles (the HD video has none).
 

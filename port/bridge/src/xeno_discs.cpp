@@ -43,6 +43,8 @@ namespace Xeno
 		 * RecognizeTranslation hashes disc 1's (BootCodeSha1), measured on the user's copy 13.11.2026.
 		 */
 		constexpr std::string_view RussianDisc2CodeSha1 = "fc330b2c67889e9c22311c4645d5b2e589cda7b0";
+		/** The same with the Japanese voices ("FULL UNDUB", Ver.1.1), measured on the user's copy 16.12.2026 (issues 9, 10). */
+		constexpr std::string_view RussianUndubDisc2CodeSha1 = "36b63cf98297c1beb9b9c9f7c2c821a28d69061b";
 
 		std::string LowerExtension(const std::filesystem::path& Path)
 		{
@@ -115,7 +117,7 @@ namespace Xeno
 				return Found;
 			}
 			const std::string Code = BootCodeSha1(Disc);
-			if (Code == RussianDisc2CodeSha1)
+			if (Code == RussianDisc2CodeSha1 || Code == RussianUndubDisc2CodeSha1)
 			{
 				// Its movies are read once the story reaches it, perhaps while the image is still being copied in: whole first.
 				const TResult<FGameFileIndex> Index = FGameFileIndex::Read(*Executable);
