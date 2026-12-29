@@ -6,7 +6,7 @@
 
 English: [README.md](README.md)
 
-![Xenogears HD: сцена в игре](docs/img/screenshot_bridge.png)
+![Xenogears HD: сцена в игре](docs/img/screenshot_bridge_2.1.png)
 
 ## Видео
 
