@@ -6,7 +6,7 @@ There are no game images here and there never will be — you need an image of y
 
 Русская версия: [README.ru.md](README.ru.md)
 
-![Xenogears HD: a scene in the game](docs/img/screenshot_bridge_2.1.png)
+![Xenogears HD: a scene in the game](docs/img/screenshot_party_2.1.png)
 
 ## Video
 
