@@ -38,6 +38,8 @@ XenogearsHD\
 
 **If you have the HD pack of 2.0, you do not need to download it again.** Take the program of 2.1 (step 1) and the patch [`frames_fix_2.zip`](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.1/frames_fix_2.zip) (110 MB). Put the patch as it is, not unpacked, into the `data` folder inside `XenogearsHD`; the pack of 2.0 stays where it is. The result is the same as with the new pack. The new pack does not need the patch.
 
+**You play in Atlas, or want to update the pack 2.0 itself?** Take the [update (67 MB)](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.1/XenogearsHD_pack_update_2.0_to_2.1.zip) instead of the patch: unpack it, close the game and drag `XenogearsHD_pack.zip` onto `UPDATE.cmd` (Windows). The pack becomes 2.1; the patch is then not needed.
+
 **If you have a pack older than 2.0** (1.9 and before): download the new one and put it in place of the old file. A `pack` folder unpacked for 1.8 is left unused; you may delete it to free the disk. Do not unpack the new archive: unpacked, it has no whole frames and no ground (characters in pieces, seams on the ground), and the game says so with a line over the picture.
 
 **If you prefer the characters of the first version:** 1.9.2 is still available. Take the program from the [1.9.2 release](https://github.com/Vermili0n/xenogears-hd/releases/tag/1.9.2) and its own HD pack, `XenogearsHD_pack.zip` (18.5 GB): [direct link](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v1.9/XenogearsHD_pack.zip). Keep it in a separate folder from 2.1: both packs have the same file name.
