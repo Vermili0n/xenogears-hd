@@ -5,8 +5,11 @@ HD-пак. Скачайте XenogearsHD_pack.zip (18,6 ГБ) и положите
 Не распаковывайте: с версии 1.9 в нём HD-картинки, целые кадры и земля, и игра читает его прямо из архива.
 Распакованная папка pack от 1.8 при этом не мешает: игра её не берёт (удалите, чтобы освободить место).
 Распакованный новый архив без целых кадров и земли, и игра говорит об этом строкой поверх картинки. Ссылки:
-   https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.0/XenogearsHD_pack.zip
+   https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.1/XenogearsHD_pack.zip
    зеркало: https://drive.google.com/drive/folders/1wATdKORHMvlJCTB3GWHqCixVP2y-ybcJ?usp=sharing
+Уже есть пак 2.0? Заново его качать не нужно: положите патч, не распаковывая, в папку data (110 МБ):
+   https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.1/frames_fix_2.zip
+Держите игру и пак на SSD: с жёсткого диска игра может сильно тормозить.
 Если ссылка перестала работать, действующая — на странице проекта: https://github.com/Vermili0n/xenogears-hd
 Другое имя или место: Play.cmd pack=<файл>.zip
 Озвучка с русским текстом: Play.cmd voices=ja (диски undub в Games, в том числе распространённый «UNDUB 2.0»; ролики

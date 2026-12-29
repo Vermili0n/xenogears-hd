@@ -778,7 +778,7 @@ const UI_EN := {
 	"%s: геймпад %s": "%s: gamepad %s",
 	"%s: геймпад %s; это было у кнопки «%s», та получила %s": "%s: gamepad %s; it was the %s button's, which now has %s",
 	"Клавиши F1–F9, F11, Esc, Tab и пробел заняты оболочкой. Клавиша или кнопка, уже занятая другой кнопкой, меняется с ней местами.": "F1-F9, F11, Esc, Tab and Space are the shell's own keys. A key or button another button has changes places with it.",
-	"Аналоговое движение левым стиком (скорость по наклону, как у DualShock)": "Analog movement with the left stick (the speed by how far it is pushed, as a DualShock)",
+	"Аналоговое движение левым стиком (слабый наклон — шаг, сильный — бег)": "Analog movement with the left stick (a light push walks, a firm one runs)",
 	"Мёртвая зона стика:": "Stick dead zone:",
 	"Наклон левого стика, с которого он нажимает стрелку (меньше — герой трогается от лёгкого наклона).": "How far the left stick is pushed before it holds a direction (lower: the hero starts at a lighter push).",
 	"Камера мышью и правым стиком": "Camera with the mouse and the right stick",
@@ -4546,7 +4546,7 @@ func _build_controls_tab(tabs: TabContainer) -> void:
 	cheat_ui.pad_label = _controls_help("")
 	side.add_child(cheat_ui.pad_label)
 	var analog := CheckButton.new()
-	_ui_text(analog, "Аналоговое движение левым стиком (скорость по наклону, как у DualShock)")
+	_ui_text(analog, "Аналоговое движение левым стиком (слабый наклон — шаг, сильный — бег)")
 	analog.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	analog.custom_minimum_size.x = 520
 	analog.toggled.connect(func(on: bool):

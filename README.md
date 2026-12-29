@@ -24,9 +24,9 @@ Unpack the archive anywhere. A folder named `XenogearsHD` appears — that is th
 
 ### Step 2. Download the HD pack
 
-Download `XenogearsHD_pack.zip` (18.6 GB): [direct link](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.0/XenogearsHD_pack.zip), or the mirror on [Google Drive](https://drive.google.com/drive/folders/1wATdKORHMvlJCTB3GWHqCixVP2y-ybcJ?usp=sharing) (Drive stops downloads for a day when a file is downloaded too often). It is not on GitHub: it is too big.
+Download `XenogearsHD_pack.zip` (18.6 GB): [direct link](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.1/XenogearsHD_pack.zip), or the mirror on [Google Drive](https://drive.google.com/drive/folders/1wATdKORHMvlJCTB3GWHqCixVP2y-ybcJ?usp=sharing) (Drive stops downloads for a day when a file is downloaded too often). It is not on GitHub: it is too big.
 
-Since 1.9 the pack is one archive with everything in it: the HD pictures, the characters' and monsters' frames redrawn whole, and the ground of the field, the battles and the world map without seams. **Do not unpack it.** Put `XenogearsHD_pack.zip` as it is into the `XenogearsHD` folder from step 1, next to `Play.cmd` (or into its `pack` folder). The game reads it in place: no unpacking, no waiting on the first run.
+Since 1.9 the pack is one archive with everything in it: the HD pictures, the characters' and monsters' frames redrawn whole, and the ground of the field, the battles and the world map without seams. **Do not unpack it.** Put `XenogearsHD_pack.zip` as it is into the `XenogearsHD` folder from step 1, next to `Play.cmd` (or into its `pack` folder). The game reads it in place: no unpacking, no waiting on the first run. Keep the game and the pack on an SSD: the pictures are read while you play, and from a hard disk the game can stutter badly.
 
 ```
 XenogearsHD\
@@ -36,11 +36,13 @@ XenogearsHD\
     ...
 ```
 
-**If you played an earlier version:** the pack of 2.0 is new, download it even if you have the one from 1.9, and put it in place of the old file. A `pack` folder unpacked for 1.8 is left unused; you may delete it to free the disk. Do not unpack the new archive: unpacked, it has no whole frames and no ground (characters in pieces, seams on the ground), and the game says so with a line over the picture.
+**If you have the HD pack of 2.0, you do not need to download it again.** Take the program of 2.1 (step 1) and the patch [`frames_fix_2.zip`](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.1/frames_fix_2.zip) (110 MB). Put the patch as it is, not unpacked, into the `data` folder inside `XenogearsHD`; the pack of 2.0 stays where it is. The result is the same as with the new pack. The new pack does not need the patch.
 
-**If you prefer the characters of the first version:** 1.9.2 is still available. Take the program from the [1.9.2 release](https://github.com/Vermili0n/xenogears-hd/releases/tag/1.9.2) and its own HD pack, `XenogearsHD_pack.zip` (18.5 GB): [direct link](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v1.9/XenogearsHD_pack.zip). Keep it in a separate folder from 2.0: both packs have the same file name.
+**If you have a pack older than 2.0** (1.9 and before): download the new one and put it in place of the old file. A `pack` folder unpacked for 1.8 is left unused; you may delete it to free the disk. Do not unpack the new archive: unpacked, it has no whole frames and no ground (characters in pieces, seams on the ground), and the game says so with a line over the picture.
 
-SHA-256 of the archive: `642ea3fedac299fb39075a87a9f483e26d3f28c6de0d0745b38233c5e25257c1`
+**If you prefer the characters of the first version:** 1.9.2 is still available. Take the program from the [1.9.2 release](https://github.com/Vermili0n/xenogears-hd/releases/tag/1.9.2) and its own HD pack, `XenogearsHD_pack.zip` (18.5 GB): [direct link](https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v1.9/XenogearsHD_pack.zip). Keep it in a separate folder from 2.1: both packs have the same file name.
+
+SHA-256 of the archive: `d6d884c644fb789274dcb9e44748b30eccd5822e3de3624d9108899e3cabb98c`
 
 ### Step 3. Add your disc image
 
@@ -50,10 +52,18 @@ Put an image of your own disc 1 into the `Games` folder (BIN + CUE or CHD). Disc
 
 You need Windows 10 or 11 and a video card with Vulkan or DirectX 12. Nothing has to be installed. The keys are below; the rest is in `README.txt` inside the build. Building from source: [docs/BUILD.md](docs/BUILD.md).
 
+## New in 2.1
+
+- **Fei redrawn once more,** in one style through walking, running, battles and scenes. New frames also for Citan (battles, with and without the sword), Elly's battle stance, Bart, Kim and the grown Abel.
+- **Fixed:** the soles of the shoes are no longer cut by the floor when the camera is near.
+- **A little faster on heavy maps:** two changes by thousandwheels-coder ([issue #18](https://github.com/Vermili0n/xenogears-hd/issues/18)).
+- **Running with the stick:** a light push walks, a firm one runs. Off by default: F1 → Controls → Analog movement ([issue #16](https://github.com/Vermili0n/xenogears-hd/issues/16)).
+- **A small patch instead of the whole pack** for those who have the pack of 2.0: see step 2.
+
 ## New in 2.0
 
 - **Redrawn characters.** The party, the story's characters, NPCs, the enemies fought on foot and the gears' sprites. (The 3D gears of the gear battles are the game's own models, as before.)
-- **Your own controls.** F1 → Controls: every button of the pad on a key and a gamepad button of your choice, walking speed by how far the stick is pushed, the stick's dead zone.
+- **Your own controls.** F1 → Controls: every button of the pad on a key and a gamepad button of your choice, walking and running by how far the stick is pushed, the stick's dead zone.
 - **The camera with the mouse.** Off by default, turned on in F1 → Controls: hold the right button to turn, the wheel zooms, the middle button puts the view back; the right stick does the same. On the field and the world map, while you control the hero.
 - **Fixed:** doors and gates open on the screen; people sit at tables and in chairs, not on top of them; Deathblows, dashes and thrown figures are drawn as whole pictures; holograms are see-through; hanging signs sway smoothly; lines between the ground's tiles seen from afar are gone; the old pictures no longer flash by as a character starts to run; the game keeps within the video memory instead of crashing; the F4 cheat in a battle's menu and the F6 report no longer freeze it.
 - **The Russian translation with Japanese voices** (the FULL UNDUB discs, Ver. 1.1) starts now; asked for by ustal060718-coder ([issue #9](https://github.com/Vermili0n/xenogears-hd/issues/9)) and alexandrage ([issue #10](https://github.com/Vermili0n/xenogears-hd/issues/10)). The controls and the mouse camera were asked for by Erridian ([issue #11](https://github.com/Vermili0n/xenogears-hd/issues/11)).

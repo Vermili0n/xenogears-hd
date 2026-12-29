@@ -5,8 +5,11 @@ The HD pack. Download XenogearsHD_pack.zip (18.6 GB) and put it AS IT IS next to
 folder). Do not unpack it: since 1.9 it holds the HD pictures, the whole frames and the ground, and the game reads it in
 place, also when an unpacked pack folder from 1.8 is still there (that folder is then not used; delete it to free the
 disk). Unpacked, the new archive has no whole frames and no ground, and the game says so in a line over the picture. Links:
-   https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.0/XenogearsHD_pack.zip
+   https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.1/XenogearsHD_pack.zip
    mirror: https://drive.google.com/drive/folders/1wATdKORHMvlJCTB3GWHqCixVP2y-ybcJ?usp=sharing
+Have the pack of 2.0 already? Do not download it again: put the patch, not unpacked, into the data folder (110 MB):
+   https://pub-7ca2f046a4e84bbf8186e1c2ee412ace.r2.dev/v2.1/frames_fix_2.zip
+Keep the game and the pack on an SSD: from a hard disk the game can stutter badly.
 If the link no longer works, the current one is on the project's page: https://github.com/Vermili0n/xenogears-hd
 Another name or place: Play.cmd pack=<file>.zip
 Voices with the Russian text: Play.cmd voices=ja (the undub's discs in Games, the common "UNDUB 2.0" too; the movies

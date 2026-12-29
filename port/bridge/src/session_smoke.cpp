@@ -213,6 +213,11 @@ int main(int Argc, char** Argv)
 		const std::string Error = Session.SetPack(Pack);
 		std::printf("pack: '%s' %d pictures\n", Error.c_str(), Session.PackPictures());
 	}
+	// XENO_FRAMES_FIX=<zip>: the whole frames laid over the pack's, as the game reads data/frames_fix_2.zip.
+	if (const char* Fix = std::getenv("XENO_FRAMES_FIX"))
+	{
+		std::printf("frames fix %s: '%s'\n", Fix, Session.SetFramesFix(Fix).c_str());
+	}
 	if (const char* Pages = std::getenv("XENO_PAGES"))
 	{
 		std::printf("page pack: '%s'\n", Session.SetPagePack(Pages).c_str());
