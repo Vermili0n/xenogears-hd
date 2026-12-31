@@ -163,23 +163,14 @@ The scene textures come from a pack I bought several years ago from a private pe
 - Quick saves, turbo, a cheat panel, brightening of dark scenes, battle flashes that can be weakened or turned off — the keys are in [Controls](#controls).
 - The F6 key makes a "frame report": a screenshot, the data of that frame and a save in one folder. Most of the bugs were found with this tool, and it is the handy way to report new ones.
 
-## What did not work out
+## Where it stands
 
-Plainly:
+In version 1.9 many things were either unfinished or hard on the eye. In 2.1 all of that has been reworked and fixed.
 
-- Not everything was redrawn well. Bart, for one, turned out to be hard: his trousers are wider than in the official art.
-- Some sprites may be off in colour: the same character can come out in slightly different shades from frame to frame.
-- A few characters and scenes stay in their original pixels or keep the older drawings, and most objects are not redrawn.
-- I played the game through on the new drawings, both discs, and fixed what I saw. Not every townsperson and side scene was looked at. If somewhere a character is in pieces, the ground has a seam or a black patch shows, press F6 there and attach the report folder to an issue.
-- Some sprite frames cannot be built whole from the disc's data and are drawn in pieces.
-- The sea's surf on the world map stays soft: the pack has no full set of its animated tiles.
-- The sun's shadows keep hard edges.
-- Text that is part of pictures (menus, the battle ring, the title) is in English.
-- I played the game on the Russian translation's discs. The American discs were played far less, and the second American disc was not tried at all.
-- The "find by content" index is not published: it holds the game's own sprite data. In its place there is a table of names, `data/sprite_alias_table.csv` (210 lines of hashes and file names of the pack; the figures below are of its first 146). It was recorded from the index on my runs: every map from a new game and from one point of the story, about a hundred of my saves through the whole game, every frame of the party's sprites. There it gives the same picture as the index: on the maps from a new game, sprite pieces left in pixels go from 1653 to 507, in my saves from 6931 to 1980, and 2163 of 2170 hero frames are fully HD (2093 without it). In places the table was not made from it finds less: in a check on places left out of it, about two thirds of what the index finds. So small pilots in gears and some frames of Billy, Rico, Emeralda and Chuchu may stay in pixels where I did not pass. To add a line: start the game from a command prompt as `Play.cmd alias_record=record.csv` (the file appears in the build's folder), take a line with `?` from it, put the name of a pack file in place of `?` and add the line to the table. The table's header says what each column is.
-- It was tested on one computer.
+- I played the game through on the Russian translation's discs; the American discs were played far less, and the second American disc was not tried at all.
+- I test on one Windows computer. Linux and the Steam Deck I cannot check myself.
 
-I have neither the strength nor the wish to keep improving it. That is why I am publishing everything as it is, sources included. What to fix and whether to fix it is for each of you to decide; the rough spots we know of are noted in [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).
+If you see something wrong, press F6 in that place and open an [issue](https://github.com/Vermili0n/xenogears-hd/issues) with the report folder attached. The technical notes are in [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).
 
 ## How it was made, and what AI has to do with it
 

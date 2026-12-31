@@ -109,6 +109,15 @@ BC7 blocks - or `.png`; PNG wins when both exist). The core already computes the
   This catches pieces the game alters slightly before upload and Weltall's own stand-in pilot sprites. Texels the game
   draws but the original lacked are drawn from VRAM under the picture. `alias_record=<file>` writes every lookup as a
   table line (`?` where nothing was found), so a line can be added by hand.
+  To add one: start the game from a command prompt as `Play.cmd alias_record=record.csv` (the file appears in the
+  build's folder), take a line with `?` from it, put the name of a pack file in place of `?` and add the line to the
+  table. The table's header says what each column is.
+
+  Measured on the author's runs with the table's first 146 lines (it has 210 now): on the maps from a new game the
+  sprite pieces left in pixels go from 1653 to 507, in his saves from 6931 to 1980, and 2163 of 2170 hero frames are
+  fully HD (2093 without the table). In places the table was not made from it finds less: in a check on places left
+  out of it, about two thirds of what the index finds. So small pilots in gears and some frames of Billy, Rico,
+  Emeralda and Chuchu may stay in pixels where the author did not pass.
 - **Pieces in a wider cell**: a sheet the game uploads in strips (a map's own sprite file) draws some parts in a cell
   narrower than the one they are kept in on the disc: the piece is the left of the part, and the part is the piece's
   width rounded up to whole 16-bit units of its page, transparent in the columns beyond. Neither the strip's name nor
